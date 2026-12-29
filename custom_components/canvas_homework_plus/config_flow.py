@@ -52,7 +52,7 @@ _LOGGER = logging.getLogger(__name__)
 TOKEN_FIELD = TextSelector(TextSelectorConfig(type=TextSelectorType.PASSWORD))
 OVERDUE_CHOICES = [
     {"value": OVERDUE_DUE_DATE, "label": "Show every item past its due date as overdue"},
-    {"value": OVERDUE_MISSING, "label": "Only show items Canvas marks as missing"},
+    {"value": OVERDUE_MISSING, "label": "Only show items Canvas has marked as missing"},
     {"value": OVERDUE_HIDDEN, "label": "Hide overdue work"},
 ]
 

@@ -45,7 +45,7 @@ HACS installs `custom_components/canvas_homework_plus` from this repository.
 Overdue choices:
 
 - **Show every item past its due date as overdue**
-- **Only show items Canvas marks as missing** (default). Canvas sets the submission `missing` flag when a teacher or late policy marks the work missing. This avoids treating late grading as overdue.
+- **Only show items Canvas has marked as missing** (default). Canvas sets the submission `missing` flag when a teacher or late policy marks the work missing. This avoids treating late grading as overdue.
 - **Hide overdue work**
 
 Open **Configure** later to change those options, hide a class, or set a class color.

@@ -30,7 +30,7 @@
       },
       "preferences": {
         "title": "Homework preferences",
-        "description": "Choose how often Canvas is checked, how far ahead to look, and how overdue work should appear. Teachers often grade late, so the default only shows items Canvas marks as missing.",
+        "description": "Choose how often Canvas is checked, how far ahead to look, and how overdue work should appear. Teachers often grade late, so the default only shows items Canvas has marked as missing.",
         "data": {
           "refresh_minutes": "Refresh interval (minutes)",
           "days_ahead": "Days ahead to load",
@@ -102,7 +102,7 @@
     "overdue_mode": {
       "options": {
         "due_date": "Show every item past its due date as overdue",
-        "missing": "Only show items Canvas marks as missing",
+        "missing": "Only show items Canvas has marked as missing",
         "hidden": "Hide overdue work"
       }
     }
