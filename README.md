@@ -190,16 +190,8 @@ Then open:
 
 ## License
 
-See [LICENSE.TODO](LICENSE.TODO). The owner still needs to choose a license. HACS default-store inclusion will need a license later.
+Canvas Homework Plus is source-available under the [PolyForm Shield License 1.0.0](LICENSE.md).
 
-## Updating
+You're welcome to install it, use it at home, and change it for your own setup. You may not use this code to build, sell, or offer a product or service that competes with Canvas Homework Plus. See [LICENSE.md](LICENSE.md) for the full terms.
 
-Update through the HACS UI, then restart Home Assistant (`ha core restart`).
-
-## Troubleshooting
-
-**Sensors show "unavailable":** Check that the API token has not expired. In Canvas, go to Account → Settings → Approved Integrations.
-
-**Card not showing:** Hard-refresh the browser. If it still does not appear, restart Home Assistant. The card module is served from `/canvas_homework_plus/frontend/canvas-homework-cards.js`.
-
-**Card appears twice:** Open **Settings → Dashboards → Resources** and delete extra Canvas card URLs, leaving only `/canvas_homework_plus/frontend/canvas-homework-cards.js`.
+Required Notice: Copyright (c) 2026 CarmelFluffyDog (https://github.com/CarmelFluffyDog/canvas-homework-plus)
