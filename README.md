@@ -190,8 +190,8 @@ Then open:
 
 ## License
 
-Canvas Homework Plus is source-available under the [PolyForm Shield License 1.0.0](LICENSE.md).
+Copyright (C) 2026 CarmelFluffyDog
 
-You're welcome to install it, use it at home, and change it for your own setup. You may not use this code to build, sell, or offer a product or service that competes with Canvas Homework Plus. See [LICENSE.md](LICENSE.md) for the full terms.
+Canvas Homework Plus is free software: you can redistribute it and/or modify it under the terms of the [GNU Affero General Public License v3.0](LICENSE) as published by the Free Software Foundation.
 
-Required Notice: Copyright (c) 2026 CarmelFluffyDog (https://github.com/CarmelFluffyDog/canvas-homework-plus)
+If you share a modified version, or run one as a network service, you must release your changes under the same license. The Canvas Homework Plus name and logo are not covered by this license; forks must use a different name.
