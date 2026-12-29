@@ -9,7 +9,7 @@
  * No external libraries or CDN imports. Inline SVG + bundled Lexend font.
  */
 
-const PARENT_CARD_VERSION = "1.1.3";
+const PARENT_CARD_VERSION = "1.1.4";
 
 const FONT_URL = (() => {
   try {
@@ -260,12 +260,13 @@ function renderRadar(gradedCourses, accent) {
     const bars = gradedCourses
       .map((c) => {
         const pct = Math.max(0, Math.min(100, Number(c.current_score) || 0));
-        const letter = c.current_grade ? `${esc(c.current_grade)} · ` : "";
+        const letter = c.current_grade ? ` <span class="cgp-letter-pill" style="--pill-color:${c._color}">${esc(c.current_grade)}</span>` : "";
+        const hasScore = c.current_score != null && Number.isFinite(Number(c.current_score));
         return `
           <div class="cgp-fallback-row">
             <div class="cgp-fallback-top">
               <span class="cgp-fallback-name"><span class="cgp-dot" style="background:${c._color}"></span>${esc(c.course_name)}</span>
-              <span class="cgp-fallback-val">${letter}${fmtScore(c.current_score)}%</span>
+              <span class="cgp-fallback-val">${hasScore ? `${fmtScore(c.current_score)}%${letter}` : (c.current_grade ? esc(c.current_grade) : "")}</span>
             </div>
             <div class="cgp-fallback-track">
               <div class="cgp-fallback-fill" style="width:${pct.toFixed(1)}%; background:${c._color};"></div>
@@ -371,7 +372,7 @@ function renderRadar(gradedCourses, accent) {
       return `
         <div class="cgp-radar-label" style="left:${lx.toFixed(2)}%;top:${ly.toFixed(2)}%;transform:translate(${tx},${ty});text-align:${align}">
           <span class="cgp-radar-course" style="color:${c._color}">${lines.map((l) => esc(l)).join("<br>")}</span>
-          <span class="cgp-radar-pct">${fmtScore(c.current_score)}%${c.current_grade ? " · " + esc(c.current_grade) : ""}</span>
+          <span class="cgp-radar-pct">${c.current_score != null && Number.isFinite(Number(c.current_score)) ? `${fmtScore(c.current_score)}%` : (c.current_grade ? esc(c.current_grade) : "")}${c.current_score != null && Number.isFinite(Number(c.current_score)) && c.current_grade ? ` <span class="cgp-letter-pill" style="--pill-color:${c._color}">${esc(c.current_grade)}</span>` : ""}</span>
         </div>`;
     })
     .join("");
@@ -810,6 +811,19 @@ function parentStyles() {
       font-weight: 850;
       line-height: 1;
       letter-spacing: -0.02em;
+    }
+    .cgp-letter-pill {
+      display: inline-block;
+      padding: 1px 7px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 750;
+      line-height: 1.35;
+      letter-spacing: 0.01em;
+      vertical-align: middle;
+      color: var(--pill-color, var(--cgp-muted));
+      background: color-mix(in srgb, var(--pill-color, var(--cgp-muted)) 14%, var(--cgp-bg));
+      border: 1px solid color-mix(in srgb, var(--pill-color, var(--cgp-muted)) 28%, transparent);
     }
     .cgp-tile-pct {
       font-size: var(--cgp-fs-score);
@@ -1365,16 +1379,20 @@ class CanvasGradesParentCard extends HTMLElement {
                 else if (d <= -0.1) deltaHtml = `<span class="cgp-delta is-down" title="3-week change">▼ ${d.toFixed(1)}%</span>${since}`;
                 else deltaHtml = `<span class="cgp-delta is-flat" title="3-week change">Steady</span>${since}`;
               }
-              const gradeBody = c.current_score != null
+              const hasScore = c.current_score != null && c.current_score !== "" && Number.isFinite(Number(c.current_score));
+              const letter = c.current_grade != null && String(c.current_grade).trim() !== "" ? String(c.current_grade).trim() : "";
+              const gradeBody = hasScore
                 ? `<div class="cgp-tile-main">
                     <div class="cgp-tile-grade">
-                      <span class="cgp-tile-letter">${esc(c.current_grade || fmtScore(c.current_score) + "%")}</span>
-                      ${c.current_grade ? `<span class="cgp-tile-pct">${fmtScore(c.current_score)}%</span>` : ""}
+                      <span class="cgp-tile-letter">${fmtScore(c.current_score)}%</span>
+                      ${letter ? `<span class="cgp-tile-pct cgp-letter-pill" style="--pill-color:${c._color}">${esc(letter)}</span>` : ""}
                     </div>
                     <div class="cgp-delta-wrap">${deltaHtml}</div>
                   </div>
                   ${renderSparkline(c.history, c._color)}`
-                : '<div class="cgp-tile-nograde">No grade yet</div>';
+                : letter
+                  ? `<div class="cgp-tile-main"><div class="cgp-tile-grade"><span class="cgp-tile-letter">${esc(letter)}</span></div></div>`
+                  : '<div class="cgp-tile-nograde">No grade yet</div>';
               return `
                 <div class="cgp-tile" style="--tile-color:${c._color}">
                   <div class="cgp-tile-course" title="${esc(c.course_name)}">${esc(c.course_name)}</div>

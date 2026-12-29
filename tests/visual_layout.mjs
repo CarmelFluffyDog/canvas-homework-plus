@@ -223,7 +223,7 @@ async function main() {
       const current = await evaluate(cdp, probe);
       if (!current.title.startsWith("This week")) throw new Error("week nav: expected 'This week', got " + current.title);
       if (!current.prevDisabled) throw new Error("week nav: previous arrow should be disabled on the current week");
-      if (current.chartH < 380) throw new Error("portrait 3: charts should be tall on a kiosk, got " + current.chartH);
+      if (current.chartH < 240) throw new Error("portrait 3: charts should stay readable on a kiosk, got " + current.chartH);
       await evaluate(cdp, click('.chw-week-nav [data-week-step=\"1\"]'));
       const next = await evaluate(cdp, probe);
       if (next.offset !== 1 || !next.title.startsWith("Next week")) throw new Error("week nav: next arrow did not move to next week: " + JSON.stringify(next.title));
@@ -238,7 +238,7 @@ async function main() {
       }
       if (empty) {
         if (!/Nothing due/.test(empty.list)) throw new Error("empty week: expected 'Nothing due' message");
-        if (empty.chartH < 380) throw new Error("empty week: charts should stay tall, got " + empty.chartH);
+        if (empty.chartH < 240) throw new Error("empty week: charts should stay readable, got " + empty.chartH);
       }
       await open(cdp, base + "&days=14", 1080, 1920);
       let steps = 0;
@@ -575,6 +575,139 @@ async function main() {
       }
       console.log("checked parent expanded teacher comment:", expCheck.text);
       await captureFull("parent_expanded_comment.png", true);
+    }
+
+    // 1.1.4 portrait: chart section <= 40% of the card, stable after switching kids,
+    // and a card placed below sits right under the portrait card (also in a Sections grid).
+    {
+      await cdp.send("Network.enable");
+      await cdp.send("Network.setCacheDisabled", { cacheDisabled: true });
+      const measure = `(() => {
+        const c = document.querySelector("canvas-homework-portrait");
+        const r = c.shadowRoot;
+        const charts = r.querySelector(".chw-charts");
+        const list = r.querySelector(".chw-list-scroll");
+        const card = c.getBoundingClientRect();
+        return {
+          cardH: card.height,
+          chartsH: charts.getBoundingClientRect().height,
+          listTop: list ? list.getBoundingClientRect().top : 0,
+          listScroll: list ? list.scrollTop : 0,
+          winY: window.scrollY,
+          sel: r.querySelector(".chw-chart-card.is-selected")?.getAttribute("data-student-id") || "",
+          writes: c.__writes || 0,
+        };
+      })()`;
+      const cases = [
+        { students: 3, width: 1080, height: 1920 },
+        { students: 2, width: 1080, height: 1920 },
+        { students: 1, width: 1080, height: 1920 },
+        { students: 3, width: 800, height: 1280 },
+        { students: 2, width: 800, height: 1280 },
+      ];
+      for (const cs of cases) {
+        const url = `http://127.0.0.1:${PAGE_PORT}/preview/index.html?card=portrait&students=${cs.students}&theme=light&shot=1`;
+        await open(cdp, url, cs.width, cs.height);
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: 4 });
+        await sleep(600);
+        const before = await evaluate(cdp, measure);
+        const ref = Math.min(before.cardH, cs.height);
+        const share = before.chartsH / ref;
+        if (share > 0.4) {
+          throw new Error(`portrait ${cs.students} ${cs.width}x${cs.height}: chart section is ${(share * 100).toFixed(1)}% of the card`);
+        }
+        let writes = 0;
+        const heights = new Set();
+        const scrolls = new Set();
+        if (cs.students > 1) {
+          await evaluate(cdp, `(() => {
+            const c = document.querySelector("canvas-homework-portrait");
+            c.__writes = 0;
+            new MutationObserver((recs) => { for (const rec of recs) if (rec.target === c.shadowRoot && rec.type === "childList") c.__writes += 1; }).observe(c.shadowRoot, { childList: true });
+            return true;
+          })()`);
+          const pt = await evaluate(cdp, `(() => {
+            const cards = [...document.querySelector("canvas-homework-portrait").shadowRoot.querySelectorAll(".chw-chart-card[data-student-id]")];
+            const t = cards.find((x) => !x.classList.contains("is-selected"));
+            const b = t.getBoundingClientRect();
+            return { x: b.left + b.width / 2, y: b.top + Math.min(b.height * 0.55, b.height - 8), id: t.getAttribute("data-student-id") };
+          })()`);
+          await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: pt.x, y: pt.y, button: "left", clickCount: 1 });
+          const started = Date.now();
+          let switched = "";
+          while (Date.now() - started < 3200) {
+            const m = await evaluate(cdp, measure);
+            switched = m.sel;
+            heights.add(Math.round(m.chartsH));
+            scrolls.add(`${Math.round(m.winY)}:${Math.round(m.listScroll)}:${Math.round(m.listTop)}`);
+            writes = m.writes;
+            if (m.chartsH / Math.min(m.cardH, cs.height) > 0.4) {
+              throw new Error(`portrait ${cs.students} ${cs.width}x${cs.height}: chart section grew past 40% after switching kids`);
+            }
+            await sleep(120);
+          }
+          if (String(switched) !== String(pt.id)) {
+            throw new Error(`portrait ${cs.students}: click did not switch kids (${switched} vs ${pt.id})`);
+          }
+          if (heights.size !== 1 || scrolls.size !== 1) {
+            throw new Error(`portrait ${cs.students} ${cs.width}x${cs.height}: layout kept changing after switch: heights ${[...heights]} scrolls ${[...scrolls]}`);
+          }
+          if (writes > 3) {
+            throw new Error(`portrait ${cs.students} ${cs.width}x${cs.height}: card rebuilt ${writes} times after one kid switch`);
+          }
+          // A second click right away must still switch back.
+          const back = await evaluate(cdp, `(() => {
+            const cards = [...document.querySelector("canvas-homework-portrait").shadowRoot.querySelectorAll(".chw-chart-card[data-student-id]")];
+            const t = cards.find((x) => !x.classList.contains("is-selected"));
+            const b = t.getBoundingClientRect();
+            return { x: b.left + b.width / 2, y: b.top + Math.min(b.height * 0.55, b.height - 8), id: t.getAttribute("data-student-id") };
+          })()`);
+          await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: back.x, y: back.y, button: "left", clickCount: 1 });
+          await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: back.x, y: back.y, button: "left", clickCount: 1 });
+          await sleep(500);
+          const again = await evaluate(cdp, measure);
+          if (String(again.sel) !== String(back.id)) {
+            throw new Error(`portrait ${cs.students}: second click did not switch kids`);
+          }
+        }
+        await cdp.send("Emulation.setCPUThrottlingRate", { rate: 1 });
+        console.log(`checked portrait chart cap ${cs.students} students ${cs.width}x${cs.height}: ${(share * 100).toFixed(1)}%${cs.students > 1 ? `, rebuilds after switch ${writes}` : ""}`);
+      }
+
+      for (const mode of ["col", "masonry", "sections"]) {
+        for (const [width, height] of [[1080, 1920], [800, 1280]]) {
+          await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/stack-r14.html?mode=${mode}&students=3`, width, height);
+          await sleep(500);
+          const m = await evaluate(cdp, `(() => {
+            const c = document.querySelector("canvas-homework-portrait");
+            const below = document.getElementById("below");
+            const shell = c.shadowRoot.querySelector(".chw-shell");
+            const host = c.getBoundingClientRect();
+            const wrapper = (c.parentElement.classList.contains("cell") ? c.parentElement : c).getBoundingClientRect();
+            return {
+              hostBottom: host.bottom,
+              wrapperBottom: wrapper.bottom,
+              belowTop: below.getBoundingClientRect().top,
+              shellBottom: shell.getBoundingClientRect().bottom,
+              rows: c.getGridOptions().rows,
+            };
+          })()`);
+          if (m.belowTop + 1 < m.hostBottom) {
+            throw new Error(`stacked ${mode} ${width}x${height}: next card overlaps the portrait card (${m.belowTop} < ${m.hostBottom})`);
+          }
+          if (m.belowTop + 1 < m.wrapperBottom) {
+            throw new Error(`stacked ${mode} ${width}x${height}: next card overlaps the portrait card's layout cell`);
+          }
+          if (mode === "sections" && m.rows !== "auto") {
+            throw new Error("sections: portrait card should use rows auto, got " + m.rows);
+          }
+          const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: true });
+          const dest = path.join(ARTIFACTS, `stacked_${mode}_${width}x${height}.png`);
+          await writeFile(dest, Buffer.from(image.data, "base64"));
+          console.log(`checked stacked card ${mode} ${width}x${height}: next card top ${Math.round(m.belowTop)}, portrait bottom ${Math.round(m.hostBottom)}`);
+        }
+      }
     }
 
     for (const shot of CONFIG_SHOTS) {

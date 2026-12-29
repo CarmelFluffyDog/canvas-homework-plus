@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.3";
+const CARD_VERSION = "1.1.4";
 
 /** True when Home Assistant renders this card as a preview in the card picker or editor. */
 function isPickerPreview(el) {
@@ -681,7 +681,7 @@ function renderChart(student, layout, options = {}) {
   const spacious = Boolean(options.spacious);
   // When the card has measured its charts, draw in real pixels so the chart can be
   // as tall as the screen allows and the day labels keep a readable size.
-  const px = options.px && options.px.w > 60 && options.px.h > 60 ? options.px : null;
+  const px = options.px && options.px.w > 60 && options.px.h > 32 ? options.px : null;
   const width = px ? Math.round(px.w) : layout === "portrait" ? (compact ? 360 : spacious ? 960 : 720) : spacious ? 720 : 420;
   const height = px ? Math.round(px.h) : layout === "portrait" ? (compact ? 176 : spacious ? 300 : 220) : spacious ? 230 : 200;
   const axisFont = px ? Math.round(Math.max(15, Math.min(px.font || 22, width / 11.5))) : 0;
@@ -779,7 +779,7 @@ function renderChart(student, layout, options = {}) {
         </div>
       </header>
       <svg class="chw-chart${px ? " is-sized" : ""}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet"${
-        px ? ` style="--chw-axis-font:${axisFontFit}px;--chw-sub-font:${subFont}px;--chw-total-font:${totalFont}px"` : ""
+        px ? ` style="height:${height}px;--chw-axis-font:${axisFontFit}px;--chw-sub-font:${subFont}px;--chw-total-font:${totalFont}px"` : ""
       } role="img" aria-label="Homework points for ${escapeHtml(student.fullName)} this week">
         ${bars}
       </svg>
@@ -1486,9 +1486,7 @@ function cardStyles(layout) {
     @media (max-width: 820px) {
       .layout-landscape .chw-charts,
       .layout-landscape .chw-lists,
-      .layout-portrait .chw-lists,
-      .layout-portrait.students-2 .chw-charts,
-      .layout-portrait.students-3 .chw-charts {
+      .layout-portrait .chw-lists {
         grid-template-columns: 1fr;
       }
       .chw-row-btn { grid-template-columns: 1fr auto; }
@@ -2164,6 +2162,16 @@ class CanvasHomeworkCard extends HTMLElement {
    * Measures once, stores the pixel size, and re-renders only when it changed.
    */
   _fitCharts() {
+    if (this._fittingCharts) return;
+    this._fittingCharts = true;
+    try {
+      this._fitChartsNow();
+    } finally {
+      this._fittingCharts = false;
+    }
+  }
+
+  _fitChartsNow() {
     const svgs = [...this.shadowRoot.querySelectorAll("svg.chw-chart")];
     if (!svgs.length) return;
     const shell = this.shadowRoot.querySelector(".chw-shell");
@@ -2182,26 +2190,41 @@ class CanvasHomeworkCard extends HTMLElement {
       font = count >= 3 ? 22 : count === 2 ? 27 : 30;
       // Base: noticeably taller than the old fixed charts, scaled to the column width.
       const ratio = count >= 3 ? 1.05 : count === 2 ? 0.72 : 0.42;
-      const minH = Math.max(150, w * (count >= 3 ? 0.8 : count === 2 ? 0.55 : 0.32));
-      if (fit && shellH > 400) {
-        // Start from the height on screen now and take (or give back) the free space
-        // under the assignment list, so a short list means taller charts.
-        h = Math.max(curH, Math.min(w * ratio, shellH * 0.3));
-        const listScroll = this.shadowRoot.querySelector(".chw-list-scroll");
-        const lists = listScroll ? listScroll.querySelector(".chw-lists") : null;
-        if (listScroll && lists) {
-          const cards = [...lists.children];
-            const contentBottom = cards.length ? Math.max(...cards.map((c) => c.getBoundingClientRect().bottom)) : lists.getBoundingClientRect().top;
-            const spare = listScroll.getBoundingClientRect().bottom - contentBottom - 4;
-          if (spare > 8) h += spare - 6;
-          else if (spare < -8 && listScroll.scrollHeight > listScroll.clientHeight + 8) {
-            // Long list: give space back, but keep room for several rows.
-            h += spare + 6;
-          }
+      h = w * ratio;
+      const charts = shell.querySelector(".chw-charts");
+      if (charts) {
+        const cards = [...charts.children];
+        const cardRects = cards.map((card) => card.getBoundingClientRect());
+        const stacked =
+          cardRects.length > 1 && cardRects[1].top >= cardRects[0].bottom - 2;
+        const sectionH = charts.getBoundingClientRect().height;
+        const svgPart = stacked
+          ? rects.reduce((sum, rect) => sum + rect.height, 0)
+          : Math.max(...rects.map((rect) => rect.height));
+        const chrome = Math.max(0, sectionH - svgPart);
+        const shellRect = shell.getBoundingClientRect();
+        let sectionCap;
+        if (fit && shellH > 200) {
+          // Kiosk: the card fills the screen, so 40% of the card is 40% of the viewport.
+          sectionCap = shellH * 0.4;
+        } else {
+          // Normal flow: the card grows with its content. Solve for a chart
+          // section that is 40% of the card once the charts have that height:
+          // section = 0.4 * (other + section)  =>  section = (2/3) * other.
+          const other = Math.max(0, shellRect.height - sectionH);
+          sectionCap = (2 / 3) * other;
+          const viewport = window.innerHeight || shellRect.height;
+          if (viewport > 200) sectionCap = Math.min(sectionCap, viewport * 0.4);
         }
-        h = Math.max(minH, Math.min(h, shellH * 0.52));
-      } else {
-        h = w * ratio;
+        const svgBudget = sectionCap - chrome;
+        const perChart = stacked ? svgBudget / count : svgBudget;
+        // Keep a readable floor, but never let the floor break the 40% cap
+        // unless even the floor would still fit.
+        const floor = stacked ? 72 : 120;
+        h = Math.min(h, perChart);
+        if (perChart >= floor) h = Math.max(h, Math.min(floor, perChart));
+        h = Math.min(h, Math.max(48, perChart));
+        if (h < 150) font = Math.max(14, Math.round(font * Math.max(0.7, h / 150)));
       }
     } else {
       font = count === 1 ? 28 : count === 2 ? 24 : 21;
@@ -2266,10 +2289,13 @@ class CanvasHomeworkCard extends HTMLElement {
   }
 
   getGridOptions() {
+    // "auto" lets a Sections view size the cell to the card. A fixed row count
+    // pins the cell (portrait: 12 rows, about 760px) while the card itself is a
+    // full screen tall, so the next card was drawn on top of this one.
     if (this._layout === "portrait") {
-      return { columns: 12, rows: 12, min_columns: 6, min_rows: 8 };
+      return { columns: 12, rows: "auto", min_columns: 6, min_rows: 8 };
     }
-    return { columns: 12, rows: 8, min_columns: 6, min_rows: 6 };
+    return { columns: 12, rows: "auto", min_columns: 6, min_rows: 6 };
   }
 
   static getStubConfig() {
@@ -2862,6 +2888,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.3";
+import "./canvas-grades-parent-card.js?v=1.1.4";
 
 export { CARD_VERSION };

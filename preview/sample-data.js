@@ -176,9 +176,9 @@ function letterFor(score) {
 function buildParentGradesData(students, courses, maxCoursesPerStudent) {
   const GRADE_SEEDS = {
     201: { score: 88.4, drift: -2.8, trend7: -2.4, color: "#0072B2" },
-    202: { score: 93.2, drift: 2.6, trend7: 1.4, color: "#E69F00" },
+    202: { score: 93.2, drift: 2.6, trend7: 1.4, color: "#E69F00", noLetter: true },
     203: { score: 91.5, drift: 3.1, trend7: 2.1, color: "#009E73" },
-    204: { score: 84.0, drift: -1.9, trend7: -0.9, color: "#CC79A7" },
+    204: { score: 84.0, drift: -1.9, trend7: -0.9, color: "#CC79A7", noLetter: true },
     205: { score: 95.8, drift: 1.5, trend7: 0.6, color: "#D55E00" },
     206: { score: null, drift: 0, trend7: null, color: "#56B4E9" }, // No grade yet
     301: { score: 78.5, drift: -4.2, trend7: -3.1, color: "#0072B2" },
@@ -209,7 +209,8 @@ function buildParentGradesData(students, courses, maxCoursesPerStudent) {
       const seed = GRADE_SEEDS[course.id] || { score: 88.0, drift: 1.0, trend7: 0.5, color: "#0072B2" };
       const score = seed.score == null ? null : (course.id === 501 && sid === "102" ? 83.5 : seed.score);
       const history = score == null ? [] : buildGradeHistory(score, seed.drift, idx + Number(sid), 60);
-      const letter = letterFor(score);
+      // Some classes are percentage-only in Canvas (no letter grade), so the preview shows both.
+      const letter = seed.noLetter ? null : letterFor(score);
       const studentObj = students.find((s) => String(s.id) === sid);
       courseGrades.push({
         student_id: sid,
@@ -220,7 +221,7 @@ function buildParentGradesData(students, courses, maxCoursesPerStudent) {
         current_score: score,
         current_grade: letter,
         has_grade: score != null,
-        grade_display: score != null ? `${letter} (${score.toFixed(1)}%)` : "No grade yet",
+        grade_display: score != null ? (letter ? `${letter} (${score.toFixed(1)}%)` : `${score.toFixed(1)}%`) : "No grade yet",
         trend_7d: score == null ? null : seed.trend7,
         trend_30d: score == null ? null : Math.round(seed.drift * 10) / 10,
         history,

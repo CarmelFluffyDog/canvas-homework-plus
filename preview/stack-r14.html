@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>stack</title>
+<style>
+  body { margin: 0; background: #eef; font-family: sans-serif; }
+  .col { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+  .masonry { columns: 1; padding: 8px; }
+  .masonry > * { break-inside: avoid; margin-bottom: 8px; display: block; }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 8px; padding: 8px; grid-auto-rows: min-content; }
+  .sections { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: auto; gap: 8px; padding: 8px; }
+  .sections > * { grid-column: span 12; }
+  /* Mirrors hui-grid-section: a numeric rows value pins the cell height. */
+  .sections > .fit-rows { height: calc(var(--row-size) * 64px - 8px); }
+  .below { background: #ffd; border: 2px solid #c90; padding: 20px; min-height: 120px; }
+</style></head>
+<body>
+<div id="root"></div>
+<script type="module">
+import { buildHass } from "/preview/sample-data.js";
+import "/custom_components/canvas_homework_plus/frontend/canvas-homework-cards.js";
+const p = new URLSearchParams(location.search);
+const mode = p.get("mode") || "col";
+const students = Number(p.get("students") || 3);
+const root = document.getElementById("root");
+root.className = mode;
+const hass = buildHass({ studentCount: students, overdueMode: "missing", daysAhead: 30, shared: true });
+const card = document.createElement("canvas-homework-portrait");
+const cfg = { type: "custom:canvas-homework-portrait", title: "Homework this week" };
+if (p.get("fit") === "0") cfg.fit_viewport = false;
+if (p.get("fit") === "1") cfg.fit_viewport = true;
+card.setConfig(cfg);
+card.hass = hass;
+if (mode === "sections") {
+    const cell = document.createElement("div");
+    cell.className = "cell";
+    const rows = card.getGridOptions().rows;
+    if (typeof rows === "number") {
+      cell.classList.add("fit-rows");
+      cell.style.setProperty("--row-size", rows);
+    }
+    cell.appendChild(card);
+    root.appendChild(cell);
+  } else {
+    root.appendChild(card);
+  }
+const below = document.createElement("div");
+below.className = "below";
+below.id = "below";
+below.textContent = "Card below the portrait card";
+root.appendChild(below);
+window.__PREVIEW_READY = true;
+</script>
+</body></html>
