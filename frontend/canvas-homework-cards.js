@@ -1,0 +1,1833 @@
+/**
+ * Canvas Homework Lovelace cards.
+ *
+ * Two layouts share one renderer:
+ *   canvas-homework-landscape  — wide dashboards, tablets, TVs
+ *   canvas-homework-portrait   — vertical kiosk displays
+ *
+ * No CDN imports. Charts are inline SVG so the cards work offline in HA.
+ */
+
+const CARD_VERSION = "1.0.0";
+const OVERDUE_DUE_DATE = "due_date";
+const OVERDUE_MISSING = "missing";
+const OVERDUE_HIDDEN = "hidden";
+const CHART_DAYS = 8; // today through the next 7 days
+const MIN_SEGMENT = 4;
+
+const COURSE_PALETTE = [
+  "#0072B2",
+  "#E69F00",
+  "#009E73",
+  "#CC79A7",
+  "#D55E00",
+  "#56B4E9",
+  "#332288",
+  "#88CCEE",
+  "#44AA99",
+  "#117733",
+  "#AA4499",
+  "#882255",
+  "#661100",
+  "#6699CC",
+  "#997700",
+  "#994455",
+];
+
+const DEFAULT_ENTITIES = {
+  students: "sensor.canvas_students",
+  courses: "sensor.canvas_courses",
+  assignments: "sensor.canvas_assignments",
+  submissions: "sensor.canvas_submissions",
+};
+
+function escapeHtml(value) {
+  return String(value ?? "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&#39;");
+}
+
+function stripHtml(value) {
+  return String(value ?? "")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function snippet(value, limit = 220) {
+  const text = stripHtml(value);
+  if (text.length <= limit) return text;
+  return `${text.slice(0, limit).trim()}…`;
+}
+
+function startOfDay(date) {
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+}
+
+function addDays(date, days) {
+  const next = new Date(date);
+  next.setDate(next.getDate() + days);
+  return next;
+}
+
+function dayKey(date) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+function parseDue(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function hashString(value) {
+  let hash = 0;
+  const text = String(value ?? "");
+  for (let i = 0; i < text.length; i += 1) {
+    hash = (hash * 31 + text.charCodeAt(i)) >>> 0;
+  }
+  return hash;
+}
+
+function courseColor(courseId, courseName, override) {
+  const custom = String(override || "").trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(custom)) return custom;
+  const key = courseId != null && courseId !== "" ? String(courseId) : String(courseName || "course");
+  return COURSE_PALETTE[hashString(key) % COURSE_PALETTE.length];
+}
+
+function pointsValue(assignment) {
+  const points = Number(assignment.points_possible);
+  if (!Number.isFinite(points) || points <= 0) return MIN_SEGMENT;
+  return points;
+}
+
+function formatPoints(assignment) {
+  const points = Number(assignment.points_possible);
+  if (!Number.isFinite(points) || points <= 0) return "No points";
+  return `${points} pt${points === 1 ? "" : "s"}`;
+}
+
+function assignmentPoints(assignment) {
+  const points = Number(assignment.points_possible);
+  return Number.isFinite(points) && points > 0 ? points : 0;
+}
+
+function formatDayTotal(value) {
+  if (!Number.isFinite(value) || value <= 0) return "0";
+  return Number.isInteger(value) ? String(value) : value.toFixed(1);
+}
+
+function formatTime(date) {
+  return date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+}
+
+function formatDueLong(date) {
+  return date.toLocaleString(undefined, {
+    weekday: "short",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+}
+
+function weekdayLabel(date, today) {
+  if (dayKey(date) === dayKey(today)) return "Today";
+  return date.toLocaleDateString(undefined, { weekday: "short" });
+}
+
+function entityIdFromConfig(config, role) {
+  const fallback = DEFAULT_ENTITIES[role];
+  if (!config) return fallback;
+  if (typeof config[role] === "string") return config[role];
+  if (Array.isArray(config.entities)) {
+    const match = config.entities.find((entry) => {
+      const id = typeof entry === "string" ? entry : entry?.entity;
+      return typeof id === "string" && id.includes(role === "students" ? "student" : role.slice(0, -1));
+    });
+    if (typeof match === "string") return match;
+    if (match?.entity) return match.entity;
+  }
+  return fallback;
+}
+
+function readList(hass, entityId, keys) {
+  const state = hass?.states?.[entityId];
+  if (!state?.attributes) return [];
+  for (const key of keys) {
+    const value = state.attributes[key];
+    if (Array.isArray(value)) return value;
+  }
+  return [];
+}
+
+function studentIdFromCourse(course) {
+  if (course?.student_id != null && course.student_id !== "") return String(course.student_id);
+  const enrollment = course?.enrollments?.[0];
+  if (!enrollment) return null;
+  const userId = enrollment.user_id ?? enrollment.userId;
+  return userId == null || userId === "" ? null : String(userId);
+}
+
+function overdueModeFrom(hass, config) {
+  const allowed = new Set([OVERDUE_DUE_DATE, OVERDUE_MISSING, OVERDUE_HIDDEN]);
+  if (allowed.has(config?.overdue_mode)) return config.overdue_mode;
+  const assignments = hass?.states?.[entityIdFromConfig(config, "assignments")];
+  const students = hass?.states?.[entityIdFromConfig(config, "students")];
+  const fromSensor = assignments?.attributes?.overdue_mode || students?.attributes?.overdue_mode;
+  if (allowed.has(fromSensor)) return fromSensor;
+  return OVERDUE_MISSING;
+}
+
+function dueTone(assignment, today) {
+  const due = parseDue(assignment.due_at);
+  const mode = assignment.overdue_mode || OVERDUE_MISSING;
+  const dueDay = due ? startOfDay(due) : null;
+  const pastDue = Boolean(dueDay && dueDay < today);
+  if (assignment.missing && !(mode === OVERDUE_HIDDEN && pastDue)) return "missing";
+  if (!due) return "later";
+  if (pastDue && mode === OVERDUE_DUE_DATE) return "overdue";
+  if (dayKey(dueDay) === dayKey(today)) return "today";
+  if (dayKey(dueDay) === dayKey(addDays(today, 1))) return "tomorrow";
+  return "later";
+}
+
+function dueLabel(assignment, today) {
+  const due = parseDue(assignment.due_at);
+  const tone = dueTone(assignment, today);
+  if (tone === "missing") return "Missing";
+  if (!due) return "No due date";
+  if (tone === "overdue") {
+    return `Overdue · ${due.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}`;
+  }
+  if (tone === "today") return `Today · ${formatTime(due)}`;
+  if (tone === "tomorrow") return `Tomorrow · ${formatTime(due)}`;
+  return due.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+function normalizeModel(hass, config, now) {
+  const today = startOfDay(now);
+  const lookAheadDays = Number(config.look_ahead_days ?? 7);
+  const overdueCutoffDays = Number(config.overdue_cutoff_days ?? 5);
+  const lookAheadEnd = addDays(today, Number.isFinite(lookAheadDays) ? lookAheadDays : 7);
+  const overdueStart = addDays(today, -(Number.isFinite(overdueCutoffDays) ? overdueCutoffDays : 5));
+  const overdueMode = overdueModeFrom(hass, config);
+
+  const students = readList(hass, entityIdFromConfig(config, "students"), ["student", "students"]);
+  const courses = readList(hass, entityIdFromConfig(config, "courses"), ["course", "courses"]);
+  const assignments = readList(hass, entityIdFromConfig(config, "assignments"), [
+    "assignment",
+    "assignments",
+  ]);
+  const submissions = readList(hass, entityIdFromConfig(config, "submissions"), [
+    "submission",
+    "submissions",
+  ]);
+
+  const coursesById = new Map();
+  courses.forEach((course) => {
+    if (course?.id == null) return;
+    coursesById.set(String(course.id), course);
+  });
+
+  const submissionsByAssignment = new Map();
+  submissions.forEach((submission) => {
+    if (submission?.assignment_id == null) return;
+    submissionsByAssignment.set(String(submission.assignment_id), submission);
+  });
+
+  const selected = Array.isArray(config.students)
+    ? config.students.map((value) => String(value).toLowerCase())
+    : null;
+
+  const studentModels = students
+    .map((student) => ({
+      id: String(student.id),
+      name: student.short_name || student.name || `Student ${student.id}`,
+      fullName: student.name || student.short_name || `Student ${student.id}`,
+    }))
+    .filter((student) => {
+      if (!selected || selected.length === 0) return true;
+      return selected.includes(student.id.toLowerCase()) || selected.includes(student.fullName.toLowerCase()) || selected.includes(student.name.toLowerCase());
+    })
+    .slice(0, 3);
+
+  const chartEnd = addDays(today, CHART_DAYS - 1);
+
+  const enriched = assignments
+    .map((assignment) => {
+      const course = coursesById.get(String(assignment.course_id)) || {};
+      const submission = submissionsByAssignment.get(String(assignment.id)) || {};
+      const studentId =
+        assignment.student_id != null && assignment.student_id !== ""
+          ? String(assignment.student_id)
+          : studentIdFromCourse(course);
+      const due = parseDue(assignment.due_at);
+      return {
+        ...assignment,
+        course_name: assignment.course_name || course.name || "Course",
+        student_id: studentId,
+        missing: Boolean(assignment.missing || submission.missing),
+        overdue_mode: overdueMode,
+        late: Boolean(assignment.late || submission.late),
+        submission_status:
+          assignment.submission_status ||
+          submission.workflow_state ||
+          (assignment.has_submitted_submissions ? "submitted" : "unsubmitted"),
+        submitted_at: assignment.submitted_at || submission.submitted_at || null,
+        score: assignment.score ?? submission.score ?? null,
+        grade: assignment.grade ?? submission.grade ?? null,
+        due,
+      };
+    })
+    .filter((assignment) => assignment.student_id && assignment.due);
+
+  function keepPastDue(assignment) {
+    const dueDay = startOfDay(assignment.due);
+    if (dueDay >= today) return true;
+    if (overdueMode === OVERDUE_HIDDEN) return false;
+    if (overdueMode === OVERDUE_MISSING) return Boolean(assignment.missing);
+    return dueDay >= overdueStart;
+  }
+
+  function inListWindow(assignment) {
+    const dueDay = startOfDay(assignment.due);
+    if (!keepPastDue(assignment)) return false;
+    if (assignment.missing && dueDay < today) return true;
+    if (dueDay < today) return dueDay >= overdueStart;
+    return dueDay <= lookAheadEnd;
+  }
+
+  const visibleStudents = studentModels.map((student) => {
+    const studentAssignments = enriched.filter(
+      (assignment) => assignment.student_id === student.id && keepPastDue(assignment)
+    );
+    const listAssignments = studentAssignments
+      .filter(inListWindow)
+      .sort((a, b) => a.due - b.due || String(a.name).localeCompare(String(b.name)));
+
+    const coursesForStudent = [];
+    const courseMap = new Map();
+    listAssignments.forEach((assignment) => {
+      const courseId = String(assignment.course_id ?? assignment.course_name);
+      if (!courseMap.has(courseId)) {
+        const course = {
+          id: courseId,
+          name: assignment.course_name,
+          color: courseColor(
+            assignment.course_id,
+            assignment.course_name,
+            assignment.color || coursesById.get(String(assignment.course_id))?.color
+          ),
+          assignments: [],
+        };
+        courseMap.set(courseId, course);
+        coursesForStudent.push(course);
+      }
+      courseMap.get(courseId).assignments.push(assignment);
+    });
+
+    if ((config.course_sort_order || "due_date") === "alphabetical") {
+      coursesForStudent.sort((a, b) => a.name.localeCompare(b.name));
+    } else {
+      coursesForStudent.sort((a, b) => {
+        const aDue = a.assignments[0]?.due?.getTime() ?? Infinity;
+        const bDue = b.assignments[0]?.due?.getTime() ?? Infinity;
+        return aDue - bDue || a.name.localeCompare(b.name);
+      });
+    }
+
+    const days = [];
+    for (let offset = 0; offset < CHART_DAYS; offset += 1) {
+      const date = addDays(today, offset);
+      const key = dayKey(date);
+      const dayAssignments = studentAssignments
+        .filter((assignment) => dayKey(startOfDay(assignment.due)) === key)
+        .sort((a, b) => String(a.course_name).localeCompare(String(b.course_name)) || String(a.name).localeCompare(String(b.name)));
+      const segments = dayAssignments.map((assignment) => ({
+        id: assignment.id,
+        name: assignment.name,
+        course: assignment.course_name,
+        color: courseColor(
+          assignment.course_id,
+          assignment.course_name,
+          assignment.color || coursesById.get(String(assignment.course_id))?.color
+        ),
+        value: pointsValue(assignment),
+        points: assignment.points_possible,
+      }));
+      days.push({
+        key,
+        date,
+        label: weekdayLabel(date, today),
+        shortDate: date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" }),
+        segments,
+        assignments: dayAssignments,
+        total: segments.reduce((sum, segment) => sum + segment.value, 0),
+        pointsTotal: dayAssignments.reduce((sum, assignment) => sum + assignmentPoints(assignment), 0),
+      });
+    }
+
+    const courseKeys = [
+      ...new Set(
+        [...studentAssignments, ...listAssignments].map(
+          (assignment) => String(assignment.course_id ?? assignment.course_name)
+        )
+      ),
+    ].sort();
+    const colorsByCourse = new Map(
+      courseKeys.map((key, index) => [key, COURSE_PALETTE[index % COURSE_PALETTE.length]])
+    );
+    const colorFor = (assignment) =>
+      colorsByCourse.get(String(assignment.course_id ?? assignment.course_name)) ||
+      courseColor(assignment.course_id, assignment.course_name);
+
+    days.forEach((day) => {
+      day.segments.forEach((segment) => {
+        const match = studentAssignments.find((assignment) => assignment.id === segment.id);
+        if (match) segment.color = colorFor(match);
+      });
+    });
+    coursesForStudent.forEach((course) => {
+      course.color = colorsByCourse.get(String(course.id)) || course.color;
+    });
+
+    const legendMap = new Map();
+    days.forEach((day) => {
+      day.segments.forEach((segment) => {
+        if (!legendMap.has(segment.course)) legendMap.set(segment.course, segment.color);
+      });
+    });
+    listAssignments.forEach((assignment) => {
+      if (!legendMap.has(assignment.course_name)) {
+        legendMap.set(assignment.course_name, colorFor(assignment));
+      }
+    });
+
+    const maxTotal = Math.max(MIN_SEGMENT, ...days.map((day) => day.total));
+    const dueToday = listAssignments.filter((assignment) => dueTone(assignment, today) === "today").length;
+    const dueTomorrow = listAssignments.filter((assignment) => dueTone(assignment, today) === "tomorrow").length;
+    const overdue = listAssignments.filter((assignment) => {
+      const tone = dueTone(assignment, today);
+      if (overdueMode === OVERDUE_HIDDEN) return false;
+      if (overdueMode === OVERDUE_MISSING) return tone === "missing";
+      return tone === "overdue" || tone === "missing";
+    }).length;
+
+    return {
+      ...student,
+      courses: coursesForStudent,
+      days,
+      maxTotal,
+      legend: [...legendMap.entries()].map(([name, color]) => ({ name, color })),
+      dueToday,
+      dueTomorrow,
+      overdue,
+      overdueMode,
+      chartEnd,
+      assignmentCount: listAssignments.length,
+    };
+  });
+
+  return { today, students: visibleStudents, now };
+}
+
+function renderChart(student, layout, options = {}) {
+  const compact = Boolean(options.compact);
+  const selectable = Boolean(options.selectable);
+  const selected = Boolean(options.selected);
+  const spacious = Boolean(options.spacious);
+  const width = layout === "portrait" ? (compact ? 360 : spacious ? 960 : 720) : spacious ? 720 : 420;
+  const height = layout === "portrait" ? (compact ? 148 : spacious ? 280 : 200) : spacious ? 200 : 176;
+  const pad = { top: 22, right: 8, bottom: 36, left: 8 };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const gap = compact ? 6 : 8;
+  const barW = (innerW - gap * (student.days.length - 1)) / student.days.length;
+  const maxTotal = student.maxTotal || MIN_SEGMENT;
+
+  const bars = student.days
+    .map((day, index) => {
+      const x = pad.left + index * (barW + gap);
+      let y = pad.top + innerH;
+      const dividers = [];
+      const segments = day.segments
+        .map((segment, segmentIndex) => {
+          const segH = Math.max(3, (segment.value / maxTotal) * innerH);
+          y -= segH;
+          const title = `${segment.name} · ${segment.course} · ${
+            Number(segment.points) > 0 ? `${segment.points} pts` : "no points"
+          }`;
+          if (segmentIndex < day.segments.length - 1) {
+            dividers.push(
+              `<rect class="chw-seg-divider" x="${x.toFixed(2)}" y="${(y - 0.75).toFixed(2)}" width="${barW.toFixed(2)}" height="1.5"></rect>`
+            );
+          }
+          return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barW.toFixed(2)}" height="${segH.toFixed(2)}" rx="1.5" fill="${segment.color}"><title>${escapeHtml(title)}</title></rect>`;
+        })
+        .join("");
+      const baseline = `<rect x="${x.toFixed(2)}" y="${(pad.top + innerH - 2).toFixed(2)}" width="${barW.toFixed(2)}" height="2" rx="1" class="chw-bar-base"></rect>`;
+      const totalLabel = day.segments.length
+        ? `<text x="${(x + barW / 2).toFixed(2)}" y="${Math.max(12, y - 4).toFixed(2)}" text-anchor="middle" class="chw-bar-total">${escapeHtml(formatDayTotal(day.pointsTotal))}</text>`
+        : "";
+      const labelY = height - 18;
+      const dateY = height - 6;
+      return `
+        <g>
+          ${day.total ? "" : baseline}
+          ${segments}
+          ${dividers.join("")}
+          ${totalLabel}
+          <text x="${(x + barW / 2).toFixed(2)}" y="${labelY}" text-anchor="middle" class="chw-axis">${escapeHtml(day.label)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${dateY}" text-anchor="middle" class="chw-axis-sub">${escapeHtml(day.shortDate)}</text>
+        </g>`;
+    })
+    .join("");
+
+  const legend = student.legend
+    .map(
+      (item) => `
+        <span class="chw-legend-item">
+          <span class="chw-swatch" style="background:${item.color}"></span>
+          <span>${escapeHtml(item.name)}</span>
+        </span>`
+    )
+    .join("");
+
+  const stateClass = selectable ? (selected ? " is-selected" : " is-dimmed") : "";
+  const selectAttrs = selectable
+    ? ` data-student-id="${escapeHtml(student.id)}" role="button" tabindex="0" aria-pressed="${selected ? "true" : "false"}"`
+    : "";
+
+  return `
+    <section class="chw-chart-card${stateClass}"${selectAttrs}>
+      <button class="chw-expand-btn" type="button" data-expand-student="${escapeHtml(student.id)}" aria-label="Enlarge ${escapeHtml(student.fullName)}'s week chart">
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"></path>
+        </svg>
+      </button>
+      <header class="chw-student-head">
+        <div>
+          <h3>${escapeHtml(student.fullName)}${selected ? ` <span class="chw-name-chip">Selected</span>` : ""}</h3>
+          <p>${student.assignmentCount} open · ${student.dueToday} today · ${student.dueTomorrow} tomorrow${
+            student.overdue
+              ? ` · ${student.overdue} ${student.overdueMode === "missing" ? "missing" : "overdue"}`
+              : ""
+          }</p>
+        </div>
+      </header>
+      <svg class="chw-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Homework points for ${escapeHtml(student.fullName)} over the next 8 days">
+        ${bars}
+      </svg>
+      <div class="chw-legend">${legend || `<span class="chw-empty-inline">No classes with upcoming work</span>`}</div>
+    </section>`;
+}
+
+function renderStudentTabs(students, selectedId) {
+  return `
+    <div class="chw-student-tabs" role="tablist" aria-label="Students">
+      ${students
+        .map((student) => {
+          const selected = String(student.id) === String(selectedId);
+          return `<button class="chw-student-tab${selected ? " is-selected" : ""}" type="button" role="tab" aria-selected="${selected ? "true" : "false"}" data-student-id="${escapeHtml(student.id)}">
+            <span>${escapeHtml(student.name)}</span>
+            <span class="chw-tab-counts">${student.assignmentCount} open · ${student.dueToday} today</span>
+          </button>`;
+        })
+        .join("")}
+    </div>`;
+}
+
+function renderAssignment(assignment, today, expandedId) {
+  const tone = dueTone(assignment, today);
+  const expanded = String(expandedId) === String(assignment.id);
+  const status = assignment.missing
+    ? "Missing"
+    : assignment.submission_status === "submitted"
+      ? "Submitted"
+      : assignment.late
+        ? "Late"
+        : "Not submitted";
+  const link = assignment.html_url
+    ? `<a class="chw-link" href="${escapeHtml(assignment.html_url)}" target="_blank" rel="noopener noreferrer">Open in Canvas</a>`
+    : "";
+  const description = snippet(assignment.description) || "No description provided.";
+
+  return `
+    <article class="chw-row tone-${tone}${expanded ? " is-open" : ""}">
+      <button class="chw-row-btn" type="button" data-assignment-id="${escapeHtml(assignment.id)}" aria-expanded="${expanded ? "true" : "false"}">
+        <span class="chw-due">${escapeHtml(dueLabel(assignment, today))}</span>
+        <span class="chw-name">${escapeHtml(assignment.name || "Assignment")}</span>
+        <span class="chw-points">${escapeHtml(formatPoints(assignment))}</span>
+      </button>
+      ${
+        expanded
+          ? `<div class="chw-detail">
+              <p>${escapeHtml(description)}</p>
+              <dl>
+                <div><dt>Points</dt><dd>${escapeHtml(formatPoints(assignment))}</dd></div>
+                <div><dt>Due</dt><dd>${escapeHtml(assignment.due ? formatDueLong(assignment.due) : "None")}</dd></div>
+                <div><dt>Status</dt><dd>${escapeHtml(status)}</dd></div>
+              </dl>
+              ${link}
+            </div>`
+          : ""
+      }
+    </article>`;
+}
+
+function renderStudentList(student, today, expandedId) {
+  if (!student.courses.length) {
+    return `
+      <section class="chw-list-card">
+        <h3>${escapeHtml(student.fullName)}</h3>
+        <p class="chw-empty">No upcoming homework.</p>
+      </section>`;
+  }
+
+  const courses = student.courses
+    .map((course) => {
+      const rows = course.assignments.map((assignment) => renderAssignment(assignment, today, expandedId)).join("");
+      return `
+        <div class="chw-course">
+          <h4><span class="chw-swatch" style="background:${course.color}"></span>${escapeHtml(course.name)}</h4>
+          ${rows}
+        </div>`;
+    })
+    .join("");
+
+  return `
+    <section class="chw-list-card">
+      <h3>${escapeHtml(student.fullName)}</h3>
+      ${courses}
+    </section>`;
+}
+
+function cardStyles(layout) {
+  const portrait = layout === "portrait";
+  return `
+    :host {
+      display: block;
+      --chw-bg: var(--ha-card-background, var(--card-background-color, #ffffff));
+      --chw-text: var(--primary-text-color, #1c1c1c);
+      --chw-muted: var(--secondary-text-color, #5f6b76);
+      --chw-line: var(--divider-color, rgba(127, 127, 127, 0.28));
+      --chw-today: #c62828;
+      --chw-today-bg: color-mix(in srgb, #c62828 16%, var(--chw-bg));
+      --chw-tomorrow: #9a6b00;
+      --chw-tomorrow-bg: color-mix(in srgb, #f0c000 28%, var(--chw-bg));
+      --chw-overdue: #8e1b1b;
+      --chw-overdue-bg: color-mix(in srgb, #8e1b1b 18%, var(--chw-bg));
+      --chw-missing: #6a1b9a;
+      --chw-missing-bg: color-mix(in srgb, #6a1b9a 16%, var(--chw-bg));
+      color: var(--chw-text);
+      font-family: var(--paper-font-body1_-_font-family, "Segoe UI", Roboto, sans-serif);
+    }
+    :host { height: var(--chw-host-height, auto); }
+    ha-card { display: block; height: var(--chw-host-height, auto); }
+    ha-card, .chw-shell {
+      background: var(--chw-bg);
+      color: var(--chw-text);
+      border-radius: var(--ha-card-border-radius, 12px);
+      box-shadow: var(--ha-card-box-shadow, none);
+      border: 1px solid var(--ha-card-border-color, var(--chw-line));
+      overflow: hidden;
+    }
+    .chw-shell { padding: ${portrait ? "18px 16px 20px" : "16px"}; }
+    .chw-title {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 12px;
+      margin: 0 0 14px;
+    }
+    .chw-title h2 {
+      margin: 0;
+      font-size: ${portrait ? "1.7rem" : "1.25rem"};
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+    .chw-title span { color: var(--chw-muted); font-size: ${portrait ? "1rem" : "0.85rem"}; }
+    .chw-charts, .chw-lists {
+      display: grid;
+      gap: 12px;
+      grid-template-columns: 1fr;
+    }
+    .layout-landscape .chw-charts,
+    .layout-landscape .chw-lists {
+      grid-template-columns: repeat(var(--chw-students, 1), minmax(0, 1fr));
+    }
+    .chw-chart-card, .chw-list-card {
+      background: color-mix(in srgb, var(--chw-text) 3.5%, var(--chw-bg));
+      border: 1px solid var(--chw-line);
+      border-radius: 12px;
+      padding: ${portrait ? "14px" : "12px"};
+      min-width: 0;
+    }
+    .chw-chart-card { position: relative; }
+    .chw-student-head { padding-right: 48px; }
+    .chw-expand-btn {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 44px;
+      height: 44px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--chw-line);
+      border-radius: 10px;
+      background: var(--chw-bg);
+      color: var(--chw-text);
+      cursor: pointer;
+      z-index: 2;
+    }
+    .chw-expand-btn svg { width: 22px; height: 22px; }
+    .chw-expand-btn:focus-visible { outline: 2px solid var(--primary-color, #0b6bcb); outline-offset: 2px; }
+    .chw-student-head h3, .chw-list-card h3 {
+      margin: 0;
+      font-size: ${portrait ? "1.35rem" : "1.05rem"};
+    }
+    .chw-student-head p, .chw-empty, .chw-empty-inline {
+      margin: 4px 0 0;
+      color: var(--chw-muted);
+      font-size: ${portrait ? "0.95rem" : "0.8rem"};
+    }
+    .chw-chart {
+      width: min(100%, ${portrait ? "920px" : "640px"});
+      height: auto;
+      display: block;
+      margin: 8px auto 0;
+    }
+    .layout-portrait.students-1 .chw-chart,
+    .layout-landscape.students-1 .chw-chart,
+    .layout-landscape.students-2 .chw-chart {
+      width: 100%;
+      max-width: none;
+    }
+    .layout-portrait.students-1 .chw-chart-card,
+    .layout-landscape.students-1 .chw-chart-card {
+      padding: ${portrait ? "16px" : "14px"};
+    }
+    .chw-axis { fill: var(--chw-text); font-size: 11px; font-weight: 650; }
+    .chw-axis-sub { fill: var(--chw-muted); font-size: 10px; }
+    .chw-bar-total { fill: var(--chw-text); font-size: 11px; font-weight: 700; }
+    .chw-bar-base { fill: var(--chw-line); }
+    .chw-seg-divider { fill: var(--chw-bg); }
+    .chw-chart-card.is-selected {
+      border: 2px solid var(--primary-color, #0b6bcb);
+      background: color-mix(in srgb, var(--primary-color, #0b6bcb) 12%, var(--chw-bg));
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary-color, #0b6bcb) 35%, transparent);
+    }
+    .chw-chart-card.is-dimmed { opacity: 0.58; }
+    .chw-chart-card[data-student-id] { cursor: pointer; }
+    .chw-name-chip {
+      display: inline-block;
+      margin-left: 6px;
+      padding: 1px 8px;
+      border-radius: 999px;
+      background: var(--primary-color, #0b6bcb);
+      color: #fff;
+      font-size: 0.68rem;
+      font-weight: 700;
+      letter-spacing: 0.02em;
+      vertical-align: middle;
+    }
+    .chw-student-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+    }
+    .chw-student-tab {
+      display: inline-flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 2px;
+      padding: 8px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--chw-line);
+      background: color-mix(in srgb, var(--chw-text) 4%, var(--chw-bg));
+      color: inherit;
+      font: inherit;
+      cursor: pointer;
+    }
+    .chw-student-tab.is-selected {
+      border-color: var(--primary-color, #0b6bcb);
+      background: color-mix(in srgb, var(--primary-color, #0b6bcb) 14%, var(--chw-bg));
+    }
+    .chw-tab-counts { color: var(--chw-muted); font-size: 0.75rem; }
+    .chw-list-scroll { min-width: 0; }
+    .layout-portrait.fit-viewport,
+    .layout-landscape.fit-viewport {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      box-sizing: border-box;
+    }
+    .fit-viewport .chw-charts,
+    .fit-viewport .chw-student-tabs,
+    .fit-viewport .chw-title { flex: 0 0 auto; }
+    .fit-viewport .chw-list-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow: auto;
+      margin-top: 12px;
+      padding-right: 2px;
+    }
+    .layout-portrait.students-3 .chw-charts {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .layout-portrait.students-3 .chw-chart-card,
+    .layout-portrait.students-2 .chw-chart-card { padding: 10px; }
+    .layout-portrait.students-3 .chw-student-head h3 { font-size: 1.05rem; }
+    .layout-portrait.students-3 .chw-legend { gap: 4px 8px; }
+    .layout-portrait.students-2 .chw-charts {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .chw-legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+      margin-top: 8px;
+    }
+    .chw-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      color: var(--chw-muted);
+      font-size: ${portrait ? "0.85rem" : "0.75rem"};
+      max-width: 100%;
+    }
+    .chw-legend-item span:last-child {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .chw-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 3px;
+      flex: 0 0 auto;
+      display: inline-block;
+    }
+    .chw-lists { margin-top: 14px; }
+    .chw-course { margin-top: 12px; }
+    .chw-course h4 {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 0 0 6px;
+      font-size: ${portrait ? "1.05rem" : "0.92rem"};
+      font-weight: 650;
+    }
+    .chw-row {
+      border-radius: 8px;
+      margin-bottom: 6px;
+      background: color-mix(in srgb, var(--chw-text) 4%, var(--chw-bg));
+      border-left: 4px solid transparent;
+    }
+    .chw-row.tone-today { background: var(--chw-today-bg); border-left-color: var(--chw-today); }
+    .chw-row.tone-tomorrow { background: var(--chw-tomorrow-bg); border-left-color: #d4a017; }
+    .chw-row.tone-overdue { background: var(--chw-overdue-bg); border-left-color: var(--chw-overdue); }
+    .chw-row.tone-missing { background: var(--chw-missing-bg); border-left-color: var(--chw-missing); }
+    .chw-row-btn {
+      width: 100%;
+      display: grid;
+      grid-template-columns: minmax(92px, 34%) 1fr auto;
+      gap: 8px;
+      align-items: center;
+      padding: ${portrait ? "12px 10px" : "8px 10px"};
+      border: 0;
+      background: transparent;
+      color: inherit;
+      text-align: left;
+      cursor: pointer;
+      font: inherit;
+    }
+    .chw-due { font-size: ${portrait ? "0.92rem" : "0.78rem"}; font-weight: 700; }
+    .tone-today .chw-due { color: var(--chw-today); }
+    .tone-tomorrow .chw-due { color: var(--chw-tomorrow); }
+    .tone-overdue .chw-due, .tone-missing .chw-due { color: var(--chw-overdue); }
+    .chw-name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: ${portrait ? "1.02rem" : "0.9rem"};
+    }
+    .chw-points { color: var(--chw-muted); font-size: ${portrait ? "0.88rem" : "0.75rem"}; white-space: nowrap; }
+    .chw-detail {
+      padding: 0 12px 12px 14px;
+      color: var(--chw-text);
+      font-size: ${portrait ? "0.98rem" : "0.86rem"};
+    }
+    .chw-detail p { margin: 0 0 8px; color: var(--chw-muted); line-height: 1.4; }
+    .chw-detail dl {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin: 0 0 8px;
+    }
+    .chw-detail dt { color: var(--chw-muted); font-size: 0.75rem; }
+    .chw-detail dd { margin: 2px 0 0; font-weight: 650; }
+    .chw-link { color: var(--primary-color, #03a9f4); font-weight: 650; text-decoration: none; }
+    .chw-error { padding: 16px; color: var(--error-color, #c62828); }
+    .chw-overlay {
+      position: fixed;
+      inset: 0;
+      z-index: 20;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      opacity: 0;
+      transition: opacity 180ms ease;
+    }
+    .chw-overlay.is-open { opacity: 1; }
+    .chw-backdrop {
+      position: absolute;
+      inset: 0;
+      background: rgba(8, 12, 16, 0.58);
+    }
+    .chw-dialog {
+      position: relative;
+      z-index: 1;
+      width: calc(100vw - 32px);
+      height: calc(100dvh - 32px);
+      display: flex;
+      flex-direction: column;
+      background: var(--chw-bg, #ffffff);
+      color: var(--chw-text);
+      border-radius: 16px;
+      border: 1px solid var(--chw-line);
+      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+      overflow: hidden;
+      transform: translateY(14px) scale(0.985);
+      transition: transform 180ms ease;
+    }
+    .chw-overlay.is-open .chw-dialog { transform: none; }
+    .chw-dialog-bar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--chw-line);
+    }
+    .chw-dialog-bar h2 { margin: 0; flex: 1; font-size: 1.2rem; }
+    .chw-icon-btn {
+      width: 44px;
+      height: 44px;
+      border: 1px solid var(--chw-line);
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--chw-text) 4%, var(--chw-bg));
+      color: inherit;
+      font-size: 1.3rem;
+      cursor: pointer;
+    }
+    .chw-dialog-body {
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: minmax(0, 1.4fr) minmax(280px, 0.8fr);
+      gap: 12px;
+      padding: 12px;
+    }
+    .chw-dialog-chart, .chw-dialog-day {
+      min-width: 0;
+      min-height: 0;
+      overflow: auto;
+      border: 1px solid var(--chw-line);
+      border-radius: 12px;
+      padding: 12px;
+      background: color-mix(in srgb, var(--chw-text) 3.5%, var(--chw-bg));
+    }
+    .chw-dialog-chart {
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .chw-overlay-chart {
+      width: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
+      height: 100%;
+      display: block;
+    }
+    .chw-dialog-chart .chw-legend { flex: 0 0 auto; margin-top: 10px; }
+    .chw-dialog .chw-legend-item { font-size: 0.92rem; }
+    .chw-day-hit { cursor: pointer; }
+    .chw-day-hit:focus { outline: none; }
+    .chw-day-hit:focus-visible rect.chw-day-outline,
+    .chw-day-hit.is-selected rect.chw-day-outline {
+      fill: color-mix(in srgb, var(--primary-color, #0b6bcb) 12%, transparent);
+      stroke: var(--primary-color, #0b6bcb);
+      stroke-width: 1.5;
+    }
+    .chw-overlay-chart .chw-seg-label,
+    .chw-overlay-chart .chw-axis,
+    .chw-overlay-chart .chw-axis-sub,
+    .chw-overlay-chart .chw-bar-total {
+      font-size: var(--chw-overlay-font, 13px);
+    }
+    .chw-seg-label { font-weight: 650; pointer-events: none; }
+    .chw-dialog-day h3 { margin: 0 0 8px; font-size: 1.05rem; }
+    @media (max-width: 1100px) {
+      .chw-dialog-body { grid-template-columns: 1fr; grid-template-rows: minmax(280px, 58%) minmax(0, 1fr); }
+    }
+    @media (max-width: 820px) {
+      .chw-dialog { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
+      .chw-dialog-body { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 48%) minmax(0, 1fr); }
+      .chw-dialog-chart { overflow-x: auto; overflow-y: hidden; }
+      .chw-overlay-chart { min-width: 680px; height: auto; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .chw-overlay, .chw-dialog { transition: none; }
+      .chw-dialog { transform: none; }
+    }
+    @media (max-width: 820px) {
+      .layout-landscape .chw-charts,
+      .layout-landscape .chw-lists,
+      .layout-portrait .chw-lists,
+      .layout-portrait.students-2 .chw-charts,
+      .layout-portrait.students-3 .chw-charts {
+        grid-template-columns: 1fr;
+      }
+      .chw-row-btn { grid-template-columns: 1fr auto; }
+      .chw-due { grid-column: 1 / -1; white-space: nowrap; }
+      .chw-name { white-space: normal; }
+      .chw-detail dl { grid-template-columns: 1fr; }
+      .chw-chart { width: 100%; }
+      .chw-title { flex-wrap: wrap; }
+    }
+  `;
+}
+
+function contrastInk(hex) {
+  const value = String(hex || "").replace("#", "");
+  if (value.length !== 6) return "#ffffff";
+  const red = parseInt(value.slice(0, 2), 16);
+  const green = parseInt(value.slice(2, 4), 16);
+  const blue = parseInt(value.slice(4, 6), 16);
+  const luminance = (0.299 * red + 0.587 * green + 0.114 * blue) / 255;
+  return luminance > 0.62 ? "#1b1f24" : "#ffffff";
+}
+
+function truncateLabel(text, maxChars) {
+  const value = String(text || "");
+  if (value.length <= maxChars) return value;
+  return `${value.slice(0, Math.max(1, maxChars - 1))}…`;
+}
+
+function renderOverlayChart(student, selectedDayKey, size = {}) {
+  const dims = size && typeof size === "object" ? size : {};
+  const width = Math.max(320, Math.round(dims.width || 920));
+  const height = Math.max(280, Math.round(dims.height || 520));
+  const fontSize = Math.max(12, Math.min(18, Math.round(height / 38)));
+  const pad = {
+    top: 34,
+    right: 14,
+    bottom: 48,
+    left: 14,
+  };
+  const innerW = width - pad.left - pad.right;
+  const innerH = height - pad.top - pad.bottom;
+  const gap = Math.max(10, Math.round(width * 0.012));
+  const barW = (innerW - gap * (student.days.length - 1)) / student.days.length;
+  const maxTotal = student.maxTotal || MIN_SEGMENT;
+  const minLabelHeight = Math.max(18, fontSize + 6);
+  const minPointsHeight = Math.max(34, fontSize * 2 + 8);
+
+  const bars = student.days
+    .map((day, index) => {
+      const x = pad.left + index * (barW + gap);
+      let y = pad.top + innerH;
+      const dividers = [];
+      const labels = [];
+      const segments = day.segments
+        .map((segment, segmentIndex) => {
+          const segH = Math.max(4, (segment.value / maxTotal) * innerH);
+          y -= segH;
+          if (segmentIndex < day.segments.length - 1) {
+            dividers.push(
+              `<rect class="chw-seg-divider" x="${x.toFixed(2)}" y="${(y - 0.75).toFixed(2)}" width="${barW.toFixed(2)}" height="1.5"></rect>`
+            );
+          }
+          if (segH >= minLabelHeight && barW >= 48) {
+            const ink = contrastInk(segment.color);
+            const maxChars = Math.max(4, Math.floor((barW - 10) / (fontSize * 0.56)));
+            const name = truncateLabel(segment.name, maxChars);
+            const points = Number(segment.points) > 0 ? `${segment.points} pts` : "";
+            const nameY = points && segH >= minPointsHeight ? y + segH / 2 - fontSize * 0.25 : y + segH / 2 + fontSize * 0.35;
+            labels.push(
+              `<text class="chw-seg-label" x="${(x + barW / 2).toFixed(2)}" y="${nameY.toFixed(2)}" text-anchor="middle" fill="${ink}">${escapeHtml(name)}</text>`
+            );
+            if (points && segH >= minPointsHeight) {
+              labels.push(
+                `<text class="chw-seg-label" x="${(x + barW / 2).toFixed(2)}" y="${(y + segH / 2 + fontSize).toFixed(2)}" text-anchor="middle" fill="${ink}">${escapeHtml(points)}</text>`
+              );
+            }
+          }
+          return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barW.toFixed(2)}" height="${segH.toFixed(2)}" rx="2" fill="${segment.color}"></rect>`;
+        })
+        .join("");
+      const totalLabel = day.segments.length
+        ? `<text x="${(x + barW / 2).toFixed(2)}" y="${Math.max(fontSize + 2, y - 8).toFixed(2)}" text-anchor="middle" class="chw-bar-total">${escapeHtml(formatDayTotal(day.pointsTotal))}</text>`
+        : "";
+      const selected = day.key === selectedDayKey;
+      const dayName = `${day.label} ${day.shortDate}, ${formatDayTotal(day.pointsTotal)} points`;
+      return `
+        <g class="chw-day-hit${selected ? " is-selected" : ""}" data-day-key="${escapeHtml(day.key)}" role="button" tabindex="0" aria-pressed="${selected ? "true" : "false"}" aria-label="${escapeHtml(dayName)}">
+          <rect class="chw-day-outline" x="${(x - 4).toFixed(2)}" y="${pad.top - 8}" width="${(barW + 8).toFixed(2)}" height="${innerH + 16}" rx="6" fill="transparent"></rect>
+          ${segments}
+          ${dividers.join("")}
+          ${labels.join("")}
+          ${totalLabel}
+          <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 26).toFixed(2)}" text-anchor="middle" class="chw-axis">${escapeHtml(day.label)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 8).toFixed(2)}" text-anchor="middle" class="chw-axis-sub">${escapeHtml(day.shortDate)}</text>
+        </g>`;
+    })
+    .join("");
+
+  const legend = student.legend
+    .map(
+      (item) => `
+        <span class="chw-legend-item">
+          <span class="chw-swatch" style="background:${item.color}"></span>
+          <span>${escapeHtml(item.name)}</span>
+        </span>`
+    )
+    .join("");
+
+  return `
+    <svg class="chw-overlay-chart" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" style="--chw-overlay-font:${fontSize}px" role="img" aria-label="Enlarged homework chart for ${escapeHtml(student.fullName)}">
+      ${bars}
+    </svg>
+    <div class="chw-legend">${legend}</div>`;
+}
+
+function renderOverlay(model, student, options) {
+  const day = student.days.find((item) => item.key === options.dayKey) || null;
+  const dayRows = day
+    ? day.assignments.map((assignment) => renderAssignment(assignment, model.today, options.expandedId)).join("")
+    : `<p class="chw-empty">Tap a bar to see that day's assignments.</p>`;
+  const dayTitle = day
+    ? `${day.label} · ${day.date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} · ${formatDayTotal(day.pointsTotal)} pts`
+    : "Day details";
+  const many = model.students.length > 1;
+  return `
+    <div class="chw-overlay${options.openClass ? " is-open" : ""}">
+      <div class="chw-backdrop" data-overlay-close="backdrop"></div>
+      <div class="chw-dialog" role="dialog" aria-modal="true" aria-labelledby="chw-overlay-title" tabindex="-1">
+        <div class="chw-dialog-bar">
+          ${many ? `<button class="chw-icon-btn" type="button" data-overlay-step="-1" aria-label="Previous student">‹</button>` : ""}
+          <h2 id="chw-overlay-title">${escapeHtml(student.fullName)}</h2>
+          ${many ? `<button class="chw-icon-btn" type="button" data-overlay-step="1" aria-label="Next student">›</button>` : ""}
+          <button class="chw-icon-btn" type="button" data-overlay-close="button" aria-label="Close enlarged chart">×</button>
+        </div>
+        <div class="chw-dialog-body">
+          <div class="chw-dialog-chart">${renderOverlayChart(student, options.dayKey, options.chartSize)}</div>
+          <div class="chw-dialog-day">
+            <h3>${escapeHtml(dayTitle)}</h3>
+            ${day && !day.assignments.length ? `<p class="chw-empty">No assignments due this day.</p>` : dayRows}
+          </div>
+        </div>
+      </div>
+    </div>`;
+}
+
+class CanvasHomeworkCard extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = null;
+    this._hass = null;
+    this._expandedId = null;
+    this._selectedStudentId = null;
+    this._overlayStudentId = null;
+    this._overlayDayKey = null;
+    this._overlayExpandedId = null;
+    this._overlayShown = false;
+    this._overlayAnimateIn = false;
+    this._idleTimer = null;
+    this._closeTimer = null;
+    this._swipeStartX = null;
+    this._signature = "";
+    this._layout = "landscape";
+    this._onWindowKey = (event) => this._onOverlayKey(event);
+    this._onResize = () => {
+      if (this._overlayStudentId) this._refreshOverlayChart();
+    };
+    this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
+    this.shadowRoot.addEventListener("keydown", (event) => this._onKeydown(event));
+    this.shadowRoot.addEventListener("pointerdown", (event) => this._onOverlayPointer(event));
+  }
+
+  connectedCallback() {
+    window.addEventListener("keydown", this._onWindowKey);
+    window.addEventListener("resize", this._onResize);
+  }
+
+  disconnectedCallback() {
+    window.removeEventListener("keydown", this._onWindowKey);
+    window.removeEventListener("resize", this._onResize);
+    this._clearIdle();
+    this._clearCloseTimer();
+  }
+
+  _clearCloseTimer() {
+    if (this._closeTimer) {
+      window.clearTimeout(this._closeTimer);
+      this._closeTimer = null;
+    }
+  }
+
+  _idleMs() {
+    const seconds = Number(this._config?.overlay_idle_seconds ?? 60);
+    return (Number.isFinite(seconds) && seconds > 0 ? seconds : 60) * 1000;
+  }
+
+  _clearIdle() {
+    if (this._idleTimer) {
+      window.clearTimeout(this._idleTimer);
+      this._idleTimer = null;
+    }
+  }
+
+  _bumpIdle() {
+    this._clearIdle();
+    if (!this._overlayStudentId) return;
+    this._idleTimer = window.setTimeout(() => this.closeOverlay(), this._idleMs());
+  }
+
+  _overlayStudent(model) {
+    return model.students.find((student) => String(student.id) === String(this._overlayStudentId)) || null;
+  }
+
+  openOverlay(studentId, dayKey = null) {
+    this._clearCloseTimer();
+    this._overlayStudentId = studentId == null ? null : String(studentId);
+    this._overlayDayKey = dayKey;
+    this._overlayExpandedId = null;
+    this._overlayShown = false;
+    this._overlayAnimateIn = true;
+    this._signature = "";
+    this._render();
+    this._bumpIdle();
+  }
+
+  selectOverlayDay(dayKey) {
+    if (dayKey === "today" && this._hass && this._config) {
+      const model = normalizeModel(this._hass, this._config, this._now());
+      dayKey = model.students[0]?.days?.[0]?.key || dayKey;
+    }
+    this._overlayDayKey = dayKey;
+    this._overlayExpandedId = null;
+    this._signature = "";
+    this._render();
+    this._bumpIdle();
+  }
+
+  closeOverlay() {
+    if (!this._overlayStudentId) return;
+    this._clearIdle();
+    const overlay = this.shadowRoot.querySelector(".chw-overlay");
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (!overlay || reduce) {
+      this._finishCloseOverlay();
+      return;
+    }
+    overlay.classList.remove("is-open");
+    this._clearCloseTimer();
+    this._closeTimer = window.setTimeout(() => this._finishCloseOverlay(), 180);
+  }
+
+  _finishCloseOverlay() {
+    this._overlayStudentId = null;
+    this._overlayDayKey = null;
+    this._overlayExpandedId = null;
+    this._overlayShown = false;
+    this._overlayAnimateIn = false;
+    this._overlayChartSizeHint = undefined;
+    this._closeTimer = null;
+    this._signature = "";
+    this._render();
+  }
+
+  _stepOverlayStudent(step) {
+    if (!this._hass || !this._config || !this._overlayStudentId) return;
+    const model = normalizeModel(this._hass, this._config, this._now());
+    if (model.students.length < 2) return;
+    const index = model.students.findIndex((student) => String(student.id) === String(this._overlayStudentId));
+    const next = model.students[(index + step + model.students.length) % model.students.length];
+    this._overlayStudentId = String(next.id);
+    this._overlayDayKey = null;
+    this._overlayExpandedId = null;
+    this._selectedStudentId = this._overlayStudentId;
+    this._storeStudent(this._overlayStudentId);
+    this._signature = "";
+    this._render();
+    this._bumpIdle();
+  }
+
+  _focusables() {
+    const dialog = this.shadowRoot.querySelector(".chw-dialog");
+    if (!dialog) return [];
+    return [...dialog.querySelectorAll("button, [href], input, select, textarea, [tabindex]:not([tabindex='-1'])")].filter(
+      (node) => !node.hasAttribute("disabled")
+    );
+  }
+
+  _trapFocus(event) {
+    if (event.key !== "Tab" || !this._overlayStudentId) return;
+    const items = this._focusables();
+    if (!items.length) return;
+    const first = items[0];
+    const last = items[items.length - 1];
+    const active = this.shadowRoot.activeElement;
+    if (event.shiftKey && active === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && active === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
+  _onOverlayKey(event) {
+    if (!this._overlayStudentId) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this.closeOverlay();
+      return;
+    }
+    this._trapFocus(event);
+    if (event.key === "Enter" || event.key === " ") {
+      const dayTarget = event.target.closest?.("[data-day-key]");
+      if (dayTarget) {
+        event.preventDefault();
+        this.selectOverlayDay(dayTarget.getAttribute("data-day-key"));
+        return;
+      }
+    }
+    this._bumpIdle();
+  }
+
+  _onOverlayPointer(event) {
+    if (!this._overlayStudentId) return;
+    this._bumpIdle();
+    if (event.target.closest(".chw-dialog")) this._swipeStartX = event.clientX;
+  }
+
+  _selectionEnabled(studentCount) {
+    if (studentCount <= 1) return false;
+    if (this._config?.student_select === true) return true;
+    if (this._config?.student_select === false) return false;
+    return this._layout === "portrait";
+  }
+
+  _storageKey() {
+    return `canvas-homework-student:${this._layout}`;
+  }
+
+  _readStoredStudent() {
+    try {
+      return sessionStorage.getItem(this._storageKey());
+    } catch {
+      return null;
+    }
+  }
+
+  _storeStudent(studentId) {
+    try {
+      sessionStorage.setItem(this._storageKey(), String(studentId));
+    } catch {
+      // Preview or privacy mode may block storage.
+    }
+  }
+
+  _resolveSelectedStudent(students) {
+    if (!students.length) return null;
+    const stored = this._selectedStudentId || this._readStoredStudent();
+    const configured = this._config?.default_student;
+    const match = (value) =>
+      students.find(
+        (student) =>
+          String(student.id) === String(value) ||
+          student.fullName.toLowerCase() === String(value).toLowerCase() ||
+          student.name.toLowerCase() === String(value).toLowerCase()
+      );
+    const chosen = (stored && match(stored)) || (configured && match(configured)) || students[0];
+    this._selectedStudentId = chosen.id;
+    return chosen;
+  }
+
+  selectStudent(studentId) {
+    this._selectedStudentId = studentId == null ? null : String(studentId);
+    if (this._selectedStudentId) this._storeStudent(this._selectedStudentId);
+    this._expandedId = null;
+    this._signature = "";
+    this._render();
+  }
+
+  _fitViewport() {
+    if (this._config?.fit_viewport === true) return true;
+    if (this._config?.fit_viewport === false) return false;
+    return this._layout === "portrait";
+  }
+
+  _viewportHeight() {
+    const value = this._config?.viewport_height;
+    if (typeof value === "number" && Number.isFinite(value)) return `${value}px`;
+    if (typeof value === "string" && value.trim()) return value.trim();
+    return "100dvh";
+  }
+
+  setConfig(config) {
+    if (!config || typeof config !== "object") {
+      throw new Error("Invalid card configuration");
+    }
+    this._config = {
+      title: "Canvas Homework",
+      look_ahead_days: 7,
+      overdue_cutoff_days: 5,
+      course_sort_order: "due_date",
+      ...config,
+    };
+    this._signature = "";
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  getCardSize() {
+    return this._layout === "portrait" ? 12 : 8;
+  }
+
+  getGridOptions() {
+    if (this._layout === "portrait") {
+      return { columns: 12, rows: 12, min_columns: 6, min_rows: 8 };
+    }
+    return { columns: 12, rows: 8, min_columns: 6, min_rows: 6 };
+  }
+
+  static getStubConfig() {
+    return {
+      title: "Canvas Homework",
+      look_ahead_days: 7,
+      overdue_cutoff_days: 5,
+      course_sort_order: "due_date",
+      entities: [
+        { entity: DEFAULT_ENTITIES.students },
+        { entity: DEFAULT_ENTITIES.courses },
+        { entity: DEFAULT_ENTITIES.assignments },
+        { entity: DEFAULT_ENTITIES.submissions },
+      ],
+    };
+  }
+
+  static getConfigElement() {
+    return document.createElement("canvas-homework-card-editor");
+  }
+
+  _now() {
+    if (this._hass?.canvasPreviewNow) return new Date(this._hass.canvasPreviewNow);
+    if (window.__CANVAS_HOMEWORK_NOW) return new Date(window.__CANVAS_HOMEWORK_NOW);
+    return new Date();
+  }
+
+  _onClick(event) {
+    const expandButton = event.target.closest("[data-expand-student]");
+    if (expandButton) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openOverlay(expandButton.getAttribute("data-expand-student"));
+      return;
+    }
+    if (this._overlayStudentId) {
+      if (event.target.closest("[data-overlay-close]")) {
+        this.closeOverlay();
+        return;
+      }
+      const stepButton = event.target.closest("[data-overlay-step]");
+      if (stepButton) {
+        this._stepOverlayStudent(Number(stepButton.getAttribute("data-overlay-step")));
+        return;
+      }
+      const dayTarget = event.target.closest("[data-day-key]");
+      if (dayTarget) {
+        this.selectOverlayDay(dayTarget.getAttribute("data-day-key"));
+        return;
+      }
+      const overlayAssignment = event.target.closest("[data-assignment-id]");
+      if (overlayAssignment) {
+        const id = overlayAssignment.getAttribute("data-assignment-id");
+        this._overlayExpandedId = String(this._overlayExpandedId) === String(id) ? null : id;
+        this._signature = "";
+        this._render();
+        this._bumpIdle();
+      }
+      return;
+    }
+    const studentTarget = event.target.closest("[data-student-id]");
+    if (studentTarget && !event.target.closest("[data-assignment-id]")) {
+      this.selectStudent(studentTarget.getAttribute("data-student-id"));
+      return;
+    }
+    const button = event.target.closest("[data-assignment-id]");
+    if (!button) return;
+    const id = button.getAttribute("data-assignment-id");
+    this._expandedId = String(this._expandedId) === String(id) ? null : id;
+    this._signature = "";
+    this._render();
+  }
+
+  _onKeydown(event) {
+    if (this._overlayStudentId) {
+      this._onOverlayKey(event);
+      return;
+    }
+    if (event.target.closest("[data-expand-student]")) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    const studentTarget = event.target.closest("[data-student-id]");
+    if (!studentTarget) return;
+    event.preventDefault();
+    this.selectStudent(studentTarget.getAttribute("data-student-id"));
+  }
+
+  expandAssignment(assignmentId) {
+    this._expandedId = assignmentId == null ? null : String(assignmentId);
+    this._signature = "";
+    this._render();
+  }
+
+  _render() {
+    if (!this._config || !this.shadowRoot) return;
+    if (!this._hass) {
+      this.shadowRoot.innerHTML = `<style>${cardStyles(this._layout)}</style><div class="chw-shell"><p class="chw-empty">Waiting for Home Assistant…</p></div>`;
+      return;
+    }
+
+    const model = normalizeModel(this._hass, this._config, this._now());
+    const selectionEnabled = this._selectionEnabled(model.students.length);
+    const selectedStudent = selectionEnabled ? this._resolveSelectedStudent(model.students) : null;
+    const fitViewport = this._fitViewport();
+    const signature = JSON.stringify({
+      title: this._config.title,
+      expanded: this._expandedId,
+      selected: selectedStudent?.id || null,
+      selectionEnabled,
+      fitViewport,
+      overlay: this._overlayStudentId,
+      overlayDay: this._overlayDayKey,
+      overlayExpanded: this._overlayExpandedId,
+      viewport: this._config.viewport_height || null,
+      students: model.students.map((student) => ({
+        id: student.id,
+        days: student.days.map((day) => day.segments.map((segment) => segment.id)),
+        courses: student.courses.map((course) => course.assignments.map((assignment) => assignment.id)),
+      })),
+      stamp: model.students.map((student) => student.assignmentCount),
+    });
+    if (signature === this._signature && this.shadowRoot.childElementCount) return;
+    const previousScroll = this.shadowRoot.querySelector(".chw-list-scroll")?.scrollTop || 0;
+    this._signature = signature;
+
+    if (fitViewport) {
+      const height = this._viewportHeight();
+      this.style.setProperty("--chw-host-height", height);
+      this.style.height = height;
+      this.style.maxHeight = height;
+    } else {
+      this.style.removeProperty("--chw-host-height");
+      this.style.height = "";
+      this.style.maxHeight = "";
+    }
+
+    const title = this._config.title;
+    const dateLabel = model.today.toLocaleDateString(undefined, {
+      weekday: "long",
+      month: "long",
+      day: "numeric",
+    });
+    const count = Math.max(1, model.students.length);
+    const compactCharts = this._layout === "portrait" && model.students.length >= 3;
+    const spaciousCharts = model.students.length <= 2;
+    const listStudents = selectionEnabled && selectedStudent ? [selectedStudent] : model.students;
+    const body = model.students.length
+      ? `
+        <div class="chw-charts">${model.students
+          .map((student) =>
+            renderChart(student, this._layout, {
+              compact: compactCharts,
+              spacious: spaciousCharts,
+              selectable: selectionEnabled,
+              selected: selectionEnabled && selectedStudent && String(student.id) === String(selectedStudent.id),
+            })
+          )
+          .join("")}</div>
+        ${selectionEnabled ? renderStudentTabs(model.students, selectedStudent.id) : ""}
+        <div class="${fitViewport ? "chw-list-scroll" : "chw-lists"}">${
+          fitViewport
+            ? `<div class="chw-lists">${listStudents
+                .map((student) => renderStudentList(student, model.today, this._expandedId))
+                .join("")}</div>`
+            : listStudents.map((student) => renderStudentList(student, model.today, this._expandedId)).join("")
+        }</div>`
+      : `<p class="chw-empty">No Canvas students found. Check the integration sensors.</p>`;
+
+    const overlayStudent = this._overlayStudent(model);
+    const overlayHtml = overlayStudent
+      ? renderOverlay(model, overlayStudent, {
+          dayKey: this._overlayDayKey,
+          expandedId: this._overlayExpandedId,
+          openClass: this._overlayShown && !this._overlayAnimateIn,
+          chartSize: this._overlayChartSizeHint || undefined,
+        })
+      : "";
+
+    this.shadowRoot.innerHTML = `
+      <style>${cardStyles(this._layout)}</style>
+      <ha-card>
+        <div class="chw-shell layout-${this._layout}${fitViewport ? " fit-viewport" : ""} students-${count}" style="--chw-students:${count}">
+          ${
+            title
+              ? `<div class="chw-title"><h2>${escapeHtml(title)}</h2><span>${escapeHtml(dateLabel)}</span></div>`
+              : ""
+          }
+          ${body}
+        </div>
+      </ha-card>
+      ${overlayHtml}`;
+    const scroll = this.shadowRoot.querySelector(".chw-list-scroll");
+    if (scroll) scroll.scrollTop = previousScroll;
+    this._afterOverlayRender();
+  }
+
+  _afterOverlayRender() {
+    const overlay = this.shadowRoot.querySelector(".chw-overlay");
+    if (!overlay) return;
+    const dialog = overlay.querySelector(".chw-dialog");
+    const reveal = () => {
+      overlay.classList.add("is-open");
+      this._overlayShown = true;
+      this._overlayAnimateIn = false;
+      const closeButton = overlay.querySelector("[data-overlay-close='button']");
+      (closeButton || dialog)?.focus();
+    };
+    if (this._overlayAnimateIn && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
+      requestAnimationFrame(() => requestAnimationFrame(reveal));
+    } else {
+      reveal();
+    }
+    dialog?.addEventListener("pointerup", (event) => {
+      if (this._swipeStartX == null) return;
+      const delta = event.clientX - this._swipeStartX;
+      this._swipeStartX = null;
+      if (Math.abs(delta) < 50) return;
+      this._stepOverlayStudent(delta < 0 ? 1 : -1);
+    });
+    requestAnimationFrame(() => this._refreshOverlayChart());
+  }
+
+  _overlayChartSize() {
+    const panel = this.shadowRoot.querySelector(".chw-dialog-chart");
+    if (!panel) return this._overlayChartSizeHint || { width: 920, height: 520 };
+    const legend = panel.querySelector(".chw-legend");
+    const styles = getComputedStyle(panel);
+    const padX = parseFloat(styles.paddingLeft) + parseFloat(styles.paddingRight);
+    const padY = parseFloat(styles.paddingTop) + parseFloat(styles.paddingBottom);
+    const narrow = window.matchMedia?.("(max-width: 820px)")?.matches;
+    const availableW = Math.floor(panel.clientWidth - padX);
+    const width = Math.max(narrow ? 680 : 320, availableW);
+    const legendH = legend ? legend.offsetHeight + 10 : 0;
+    const height = Math.max(280, Math.floor(panel.clientHeight - padY - legendH));
+    return { width, height };
+  }
+
+  _refreshOverlayChart() {
+    if (!this._overlayStudentId || !this._hass || !this._config) return;
+    const panel = this.shadowRoot.querySelector(".chw-dialog-chart");
+    if (!panel) return;
+    if (panel.clientHeight < 120 || panel.clientWidth < 120) {
+      requestAnimationFrame(() => this._refreshOverlayChart());
+      return;
+    }
+    const size = this._overlayChartSize();
+    const previous = this._overlayChartSizeHint;
+    this._overlayChartSizeHint = size;
+    if (previous && Math.abs(previous.width - size.width) < 2 && Math.abs(previous.height - size.height) < 2) {
+      const svg = panel.querySelector(".chw-overlay-chart");
+      if (svg && Number(svg.getAttribute("height")) === size.height) return;
+    }
+    const model = normalizeModel(this._hass, this._config, this._now());
+    const student = this._overlayStudent(model);
+    if (!student) return;
+    const activeDay = this.shadowRoot.activeElement?.getAttribute?.("data-day-key");
+    panel.innerHTML = renderOverlayChart(student, this._overlayDayKey, size);
+    if (activeDay) panel.querySelector(`[data-day-key="${CSS.escape(activeDay)}"]`)?.focus();
+  }
+}
+
+class CanvasHomeworkLandscapeCard extends CanvasHomeworkCard {
+  constructor() {
+    super();
+    this._layout = "landscape";
+  }
+}
+
+class CanvasHomeworkPortraitCard extends CanvasHomeworkCard {
+  constructor() {
+    super();
+    this._layout = "portrait";
+  }
+}
+
+class CanvasHomeworkCardEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = {};
+  }
+
+  setConfig(config) {
+    this._config = { ...config };
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+    const config = this._config || {};
+    this.shadowRoot.innerHTML = `
+      <style>
+        .editor { display: grid; gap: 12px; padding: 4px 0 8px; color: var(--primary-text-color, inherit); }
+        label { display: grid; gap: 4px; font-size: 0.9rem; }
+        input, select {
+          font: inherit;
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, #ccc);
+          background: var(--card-background-color, #fff);
+          color: inherit;
+        }
+        .hint { color: var(--secondary-text-color, #666); font-size: 0.8rem; margin: 0; }
+      </style>
+      <div class="editor">
+        <label>Title
+          <input data-key="title" type="text" value="${escapeHtml(config.title ?? "Canvas Homework")}">
+        </label>
+        <label>Look-ahead days
+          <input data-key="look_ahead_days" type="number" min="1" max="21" value="${escapeHtml(config.look_ahead_days ?? 7)}">
+        </label>
+        <label>Overdue cutoff days
+          <input data-key="overdue_cutoff_days" type="number" min="0" max="30" value="${escapeHtml(config.overdue_cutoff_days ?? 5)}">
+        </label>
+        <label>Course sort
+          <select data-key="course_sort_order">
+            <option value="due_date" ${config.course_sort_order !== "alphabetical" ? "selected" : ""}>Due date</option>
+            <option value="alphabetical" ${config.course_sort_order === "alphabetical" ? "selected" : ""}>Alphabetical</option>
+          </select>
+        </label>
+        <label>Student selection
+          <select data-key="student_select">
+            <option value="" ${config.student_select == null ? "selected" : ""}>Card default</option>
+            <option value="true" ${config.student_select === true ? "selected" : ""}>On</option>
+            <option value="false" ${config.student_select === false ? "selected" : ""}>Off</option>
+          </select>
+        </label>
+        <label>Default student
+          <input data-key="default_student" type="text" value="${escapeHtml(config.default_student ?? "")}" placeholder="First student">
+        </label>
+        <label>Viewport height
+          <input data-key="viewport_height" type="text" value="${escapeHtml(config.viewport_height ?? "")}" placeholder="100dvh">
+        </label>
+        <label>Overlay idle timeout (seconds)
+          <input data-key="overlay_idle_seconds" type="number" min="5" max="600" value="${escapeHtml(config.overlay_idle_seconds ?? 60)}">
+        </label>
+        <p class="hint">Portrait cards select one student and scroll the list inside the viewport. Landscape keeps one column per student unless student selection is on. The chart always covers today through the next 7 days.</p>
+      </div>`;
+    this.shadowRoot.querySelectorAll("[data-key]").forEach((input) => {
+      input.addEventListener("change", () => this._changed(input));
+    });
+  }
+
+  _changed(input) {
+    const key = input.getAttribute("data-key");
+    let value = input.value;
+    if (key === "look_ahead_days" || key === "overdue_cutoff_days" || key === "overlay_idle_seconds") {
+      value = Number(value);
+      if (!Number.isFinite(value)) return;
+    }
+    if (key === "student_select") {
+      value = value === "" ? undefined : value === "true";
+    }
+    if ((key === "default_student" || key === "viewport_height") && value === "") {
+      value = undefined;
+    }
+    const config = { ...this._config, [key]: value };
+    this._config = config;
+    this.dispatchEvent(
+      new CustomEvent("config-changed", {
+        detail: { config },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+}
+
+function registerCard(tag, ctor, meta) {
+  if (!customElements.get(tag)) {
+    customElements.define(tag, ctor);
+  }
+  if (!meta) return;
+  window.customCards = window.customCards || [];
+  if (!window.customCards.some((card) => card.type === tag)) {
+    window.customCards.push(meta);
+  }
+}
+
+registerCard("canvas-homework-card-editor", CanvasHomeworkCardEditor);
+registerCard("canvas-homework-landscape", CanvasHomeworkLandscapeCard, {
+  type: "canvas-homework-landscape",
+  name: "Canvas Homework Landscape",
+  description: "Horizontal homework dashboard with a weekly points chart and assignment list.",
+  preview: true,
+  documentationURL: "",
+});
+registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
+  type: "canvas-homework-portrait",
+  name: "Canvas Homework Portrait",
+  description: "Vertical kiosk homework dashboard with a weekly points chart and assignment list.",
+  preview: true,
+  documentationURL: "",
+});
+
+window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
+
+export { CARD_VERSION };

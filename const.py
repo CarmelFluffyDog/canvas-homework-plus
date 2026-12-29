@@ -1,0 +1,36 @@
+"""Shared names for the Canvas Homework Plus integration."""
+
+from __future__ import annotations
+
+DOMAIN = "canvas_homework_plus"
+INTEGRATION_NAME = "Canvas Homework Plus"
+PLATFORMS = ["sensor"]
+
+CARD_SCRIPT = "canvas-homework-cards.js"
+CARD_STATIC_PATH = f"/{DOMAIN}/frontend"
+CARD_SCRIPT_URL = f"{CARD_STATIC_PATH}/{CARD_SCRIPT}"
+
+CONF_CANVAS_URL = "canvas_url"
+CONF_ACCESS_TOKEN = "access_token"
+CONF_ACCOUNT_ID = "account_id"
+CONF_STUDENTS = "students"
+CONF_TRACK_SELF = "track_self"
+CONF_REFRESH_MINUTES = "refresh_minutes"
+CONF_DAYS_AHEAD = "days_ahead"
+CONF_SHOW_COMPLETED = "show_completed"
+CONF_HIDDEN_COURSES = "hidden_courses"
+CONF_COURSE_COLORS = "course_colors"
+CONF_OVERDUE_MODE = "overdue_mode"
+
+OVERDUE_DUE_DATE = "due_date"
+OVERDUE_MISSING = "missing"
+OVERDUE_HIDDEN = "hidden"
+DEFAULT_OVERDUE_MODE = OVERDUE_MISSING
+
+DEFAULT_REFRESH_MINUTES = 10
+DEFAULT_DAYS_AHEAD = 7
+DEFAULT_SHOW_COMPLETED = False
+MAX_STUDENTS = 3
+
+EVENT_HOMEWORK_NEW = "canvas_homework_plus_new"
+EVENT_HOMEWORK_DONE = "canvas_homework_plus_done"

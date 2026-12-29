@@ -1,0 +1,108 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Canvas",
+        "description": "Enter your school's Canvas address and a personal access token. A parent or observer account can create a token in Canvas under Account, then Settings, then New Access Token. The token is stored in Home Assistant and is never written to the log. [How observer accounts create a token](https://community.canvaslms.com/t5/Observer-Guide/How-do-I-manage-API-access-tokens-as-an-observer/ta-p/291)",
+        "data": {
+          "canvas_url": "Canvas URL",
+          "access_token": "Access token"
+        },
+        "data_description": {
+          "canvas_url": "You can paste myschool.instructure.com or a full Canvas link. Only the school site is kept.",
+          "access_token": "Paste the token once. Canvas will not show it again after you leave that page."
+        }
+      },
+      "students": {
+        "title": "Choose students",
+        "description": "Select up to 3 students linked to this Canvas account. You can change the name shown on the dashboard.",
+        "data": {
+          "students": "Students"
+        }
+      },
+      "self": {
+        "title": "Track this student account",
+        "description": "This Canvas login is not linked to other students. You can track homework for this account.",
+        "data": {
+          "track_self": "Track this student",
+          "display_name": "Name on the dashboard"
+        }
+      },
+      "preferences": {
+        "title": "Homework preferences",
+        "description": "Choose how often Canvas is checked, how far ahead to look, and how overdue work should appear. Teachers often grade late, so the default only shows items Canvas marks as missing.",
+        "data": {
+          "refresh_minutes": "Refresh interval (minutes)",
+          "days_ahead": "Days ahead",
+          "show_completed": "Include completed and submitted work",
+          "overdue_mode": "Overdue homework"
+        },
+        "data_description": {
+          "overdue_mode": "Show every past-due item, only items Canvas marks as missing, or hide overdue work entirely."
+        }
+      },
+      "reauth_confirm": {
+        "title": "Replace the Canvas token",
+        "description": "Canvas rejected the saved access token. Create a new token in Canvas under Account, then Settings, then New Access Token, and paste it here.",
+        "data": {
+          "access_token": "New access token"
+        }
+      },
+      "reconfigure": {
+        "title": "Update Canvas connection",
+        "description": "Change the school Canvas address or paste a new access token for the same account.",
+        "data": {
+          "canvas_url": "Canvas URL",
+          "access_token": "Access token"
+        }
+      }
+    },
+    "error": {
+      "bad_url": "That Canvas address does not look right. Enter the school site, for example myschool.instructure.com.",
+      "unreachable": "Home Assistant could not reach that Canvas site. Check the address and try again.",
+      "bad_token": "Canvas rejected that access token. It may be mistyped or expired. Create a new token under Account, Settings, New Access Token.",
+      "forbidden": "This Canvas account is not allowed to read that homework data.",
+      "rate_limit": "Canvas asked Home Assistant to slow down. Wait a minute and try again.",
+      "wrong_account": "That token belongs to a different Canvas account. Use a token from the account that was set up here.",
+      "no_students": "Choose at least one student to track.",
+      "too_many_students": "Choose up to 3 students.",
+      "unexpected": "Something went wrong while contacting Canvas. Try again."
+    },
+    "abort": {
+      "already_configured": "This Canvas account is already set up.",
+      "reauth_successful": "The Canvas token was updated.",
+      "reconfigure_successful": "The Canvas connection was updated."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Homework options",
+        "description": "Choose how often Canvas is checked, how much upcoming homework to keep, and how overdue work should appear.",
+        "data": {
+          "refresh_minutes": "Refresh interval (minutes)",
+          "days_ahead": "Days ahead",
+          "show_completed": "Include completed and submitted work",
+          "overdue_mode": "Overdue homework"
+        },
+        "data_description": {
+          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely."
+        }
+      },
+      "courses": {
+        "title": "Classes",
+        "description": "Turn a class off to hide it. Leave a color blank to keep the automatic color, or enter a color such as #0072B2. Classes: {courses}",
+        "data": {}
+      }
+    }
+  },
+  "selector": {
+    "overdue_mode": {
+      "options": {
+        "due_date": "Show every item past its due date as overdue",
+        "missing": "Only show items Canvas marks as missing",
+        "hidden": "Hide overdue work"
+      }
+    }
+  }
+}

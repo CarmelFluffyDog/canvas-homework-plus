@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Canvas Homework setup preview</title>
+    <style>
+      :root {
+        --bg: #f3f5f7;
+        --card: #ffffff;
+        --text: #1b1f24;
+        --muted: #5c6770;
+        --line: rgba(27, 31, 36, 0.12);
+        --primary: #0b6bcb;
+        --error: #c62828;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        background: var(--bg);
+        color: var(--text);
+        font-family: "Segoe UI", Roboto, sans-serif;
+        display: grid;
+        place-items: center;
+        padding: 24px;
+      }
+      .dialog {
+        width: min(560px, 100%);
+        background: var(--card);
+        border-radius: 16px;
+        box-shadow: 0 16px 40px rgba(0, 0, 0, 0.12);
+        padding: 24px;
+      }
+      h1 { margin: 0 0 8px; font-size: 1.4rem; }
+      p { margin: 0 0 16px; color: var(--muted); line-height: 1.45; }
+      a { color: var(--primary); }
+      label { display: grid; gap: 6px; margin-bottom: 14px; font-weight: 650; }
+      .hint { font-weight: 400; color: var(--muted); font-size: 0.88rem; }
+      input[type="text"], input[type="password"], input[type="number"] {
+        font: inherit;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      .error {
+        background: #fdecea;
+        color: var(--error);
+        border-radius: 8px;
+        padding: 10px 12px;
+        margin-bottom: 14px;
+      }
+      select {
+        font: inherit;
+        padding: 10px 12px;
+        border: 1px solid var(--line);
+        border-radius: 8px;
+      }
+      fieldset { border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px 8px; margin: 0 0 14px; }
+      legend { font-weight: 650; padding: 0 4px; }
+      .choice, .toggle {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        font-weight: 500;
+        margin-bottom: 8px;
+      }
+      .actions { display: flex; justify-content: flex-end; margin-top: 8px; }
+      button {
+        background: var(--primary);
+        color: white;
+        border: 0;
+        border-radius: 8px;
+        padding: 10px 16px;
+        font: inherit;
+      }
+      .step { color: var(--muted); font-size: 0.8rem; margin-bottom: 8px; }
+    </style>
+  </head>
+  <body>
+    <main class="dialog" id="dialog"></main>
+    <script>
+      const params = new URLSearchParams(location.search);
+      const step = params.get("step") || "user";
+      const dialog = document.getElementById("dialog");
+
+      const screens = {
+        user: `
+          <div class="step">Add integration · Canvas Homework Plus</div>
+          <h1>Connect to Canvas</h1>
+          <p>Enter your school's Canvas address and a personal access token. A parent or observer account can create a token in Canvas under Account, then Settings, then New Access Token. The token is stored in Home Assistant and is never written to the log. <a href="https://community.canvaslms.com/t5/Observer-Guide/How-do-I-manage-API-access-tokens-as-an-observer/ta-p/291">How observer accounts create a token</a></p>
+          <label>Canvas URL
+            <input type="text" value="myschool.instructure.com" />
+            <span class="hint">You can paste myschool.instructure.com or a full Canvas link. Only the school site is kept.</span>
+          </label>
+          <label>Access token
+            <input type="password" value="sample-token" />
+            <span class="hint">Paste the token once. Canvas will not show it again after you leave that page.</span>
+          </label>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        error: `
+          <div class="step">Add integration · Canvas Homework Plus</div>
+          <h1>Connect to Canvas</h1>
+          <p>Enter your school's Canvas address and a personal access token. A parent or observer account can create a token in Canvas under Account, then Settings, then New Access Token.</p>
+          <div class="error">Canvas rejected that access token. It may be mistyped or expired. Create a new token under Account, Settings, New Access Token.</div>
+          <label>Canvas URL
+            <input type="text" value="https://myschool.instructure.com/courses/12" />
+          </label>
+          <label>Access token
+            <input type="password" value="expired-token" />
+          </label>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        students: `
+          <div class="step">Mocked observees from /api/v1/users/self/observees</div>
+          <h1>Choose students</h1>
+          <p>Select up to 3 students linked to this Canvas account. You can change the name shown on the dashboard.</p>
+          <label class="choice"><input type="checkbox" checked /> Maya Chen</label>
+          <label>Name for Maya Chen <input type="text" value="Maya" /></label>
+          <label class="choice"><input type="checkbox" checked /> Jordan Hale</label>
+          <label>Name for Jordan Hale <input type="text" value="Jordan" /></label>
+          <label class="choice"><input type="checkbox" checked /> Samira Okonkwo</label>
+          <label>Name for Samira Okonkwo <input type="text" value="Samira" /></label>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        self: `
+          <div class="step">Mocked response: no observees for this account</div>
+          <h1>Track this student account</h1>
+          <p>This Canvas login is not linked to other students. You can track homework for this account.</p>
+          <label class="toggle"><input type="checkbox" checked /> Track this student</label>
+          <label>Name on the dashboard <input type="text" value="Riley Nguyen" /></label>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        preferences: `
+          <div class="step">Add integration · Canvas Homework Plus</div>
+          <h1>Homework preferences</h1>
+          <p>Choose how often Canvas is checked, how far ahead to look, and how overdue work should appear. Teachers often grade late, so the default only shows items Canvas marks as missing.</p>
+          <label>Refresh interval (minutes) <input type="number" value="10" /></label>
+          <label>Days ahead <input type="number" value="7" /></label>
+          <label class="toggle"><input type="checkbox" /> Include completed and submitted work</label>
+          <fieldset>
+            <legend>Overdue homework</legend>
+            <label class="choice"><input type="radio" name="overdue" /> Show every item past its due date as overdue</label>
+            <label class="choice"><input type="radio" name="overdue" checked /> Only show items Canvas marks as missing</label>
+            <label class="choice"><input type="radio" name="overdue" /> Hide overdue work</label>
+            <span class="hint">Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely.</span>
+          </fieldset>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        options: `
+          <div class="step">Configure · Canvas Homework Plus</div>
+          <h1>Homework options</h1>
+          <p>Choose how often Canvas is checked, how much upcoming homework to keep, and how overdue work should appear.</p>
+          <label>Refresh interval (minutes) <input type="number" value="10" /></label>
+          <label>Days ahead <input type="number" value="7" /></label>
+          <label class="toggle"><input type="checkbox" /> Include completed and submitted work</label>
+          <fieldset>
+            <legend>Overdue homework</legend>
+            <label class="choice"><input type="radio" name="overdue-options" /> Show every item past its due date as overdue</label>
+            <label class="choice"><input type="radio" name="overdue-options" checked /> Only show items Canvas marks as missing</label>
+            <label class="choice"><input type="radio" name="overdue-options" /> Hide overdue work</label>
+            <span class="hint">Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely.</span>
+          </fieldset>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        courses: `
+          <div class="step">Mocked classes from the first Canvas refresh</div>
+          <h1>Classes</h1>
+          <p>Turn a class off to hide it. Leave a color blank to keep the automatic color, or enter a color such as #0072B2.</p>
+          <label class="toggle"><input type="checkbox" checked /> Show Maya · Algebra II</label>
+          <label>Color for Maya · Algebra II <input type="text" value="#0072B2" /></label>
+          <label class="toggle"><input type="checkbox" checked /> Show Maya · Biology</label>
+          <label>Color for Maya · Biology <input type="text" value="" placeholder="#009E73" /></label>
+          <label class="toggle"><input type="checkbox" /> Show Jordan · Concert Band</label>
+          <label>Color for Jordan · Concert Band <input type="text" value="" /></label>
+          <div class="actions"><button type="button">Submit</button></div>`,
+        reauth: `
+          <div class="step">Reauthentication · Canvas Homework Plus</div>
+          <h1>Replace the Canvas token</h1>
+          <p>Canvas rejected the saved access token. Create a new token in Canvas under Account, then Settings, then New Access Token, and paste it here.</p>
+          <label>New access token <input type="password" value="" placeholder="Paste the new token" /></label>
+          <div class="actions"><button type="button">Submit</button></div>`,
+      };
+
+      dialog.innerHTML = screens[step] || screens.user;
+      window.__PREVIEW_READY = true;
+      window.__PREVIEW_STEP = step;
+    </script>
+  </body>
+</html>

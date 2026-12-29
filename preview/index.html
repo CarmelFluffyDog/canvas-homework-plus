@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Canvas Homework card preview</title>
+    <style>
+      :root {
+        --primary-text-color: #1b1f24;
+        --secondary-text-color: #5c6770;
+        --card-background-color: #ffffff;
+        --ha-card-background: #ffffff;
+        --primary-background-color: #f3f5f7;
+        --divider-color: rgba(27, 31, 36, 0.12);
+        --primary-color: #0b6bcb;
+        --error-color: #c62828;
+        --ha-card-border-radius: 12px;
+        --ha-card-border-color: rgba(27, 31, 36, 0.08);
+      }
+      html[data-theme="dark"] {
+        --primary-text-color: #e8eef4;
+        --secondary-text-color: #a8b3bd;
+        --card-background-color: #1c242c;
+        --ha-card-background: #1c242c;
+        --primary-background-color: #10161c;
+        --divider-color: rgba(232, 238, 244, 0.14);
+        --primary-color: #4ea1f3;
+        --ha-card-border-color: rgba(232, 238, 244, 0.08);
+      }
+      * { box-sizing: border-box; }
+      html, body {
+        margin: 0;
+        min-height: 100%;
+        background: var(--primary-background-color);
+        color: var(--primary-text-color);
+        font-family: "Segoe UI", Roboto, sans-serif;
+      }
+      body { padding: 16px; }
+      body.kiosk { padding: 0; height: 100vh; overflow: hidden; }
+      body.kiosk .stage, body.kiosk #card-root { height: 100%; }
+      body.shot .note { display: none; }
+      body.shot { padding: 12px; }
+      body.kiosk.shot { padding: 0; }
+      .stage { max-width: 100%; margin: 0 auto; }
+      .note {
+        margin: 0 0 12px;
+        color: var(--secondary-text-color);
+        font-size: 13px;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="stage">
+      <p class="note" id="note">Preview harness · sample data only</p>
+      <div id="card-root"></div>
+    </div>
+    <script>
+      window.addEventListener("error", (event) => {
+        window.__PREVIEW_ERROR = event.message || String(event.error || "error");
+      });
+      window.addEventListener("unhandledrejection", (event) => {
+        window.__PREVIEW_ERROR = String(event.reason || "rejection");
+      });
+    </script>
+    <script type="module">
+      import { buildHass } from "./sample-data.js";
+      import "../frontend/canvas-homework-cards.js";
+
+      const params = new URLSearchParams(location.search);
+      const layout = params.get("card") === "portrait" ? "portrait" : "landscape";
+      const theme = params.get("theme") === "dark" ? "dark" : "light";
+      const studentCount = Math.min(3, Math.max(1, Number(params.get("students") || 3)));
+      const expand = params.get("expand") === "1";
+      const select = params.get("select");
+      const overdueMode = ["due_date", "missing", "hidden"].includes(params.get("overdue"))
+        ? params.get("overdue")
+        : "missing";
+      try { sessionStorage.removeItem("canvas-homework-student:portrait"); } catch {}
+      try { sessionStorage.removeItem("canvas-homework-student:landscape"); } catch {}
+
+      document.documentElement.dataset.theme = theme;
+      document.body.classList.toggle("kiosk", layout === "portrait" || params.get("shot") === "1");
+      document.body.classList.toggle("shot", params.get("shot") === "1");
+      document.getElementById("note").textContent =
+        `${layout === "portrait" ? "Portrait kiosk" : "Landscape"} · ${studentCount} student${studentCount === 1 ? "" : "s"} · ${theme} theme · overdue ${overdueMode} · sample data`;
+
+      const tag = layout === "portrait" ? "canvas-homework-portrait" : "canvas-homework-landscape";
+      const card = document.createElement(tag);
+      card.setConfig({
+        type: `custom:${tag}`,
+        title: layout === "portrait" ? "Homework this week" : "Canvas Homework",
+        look_ahead_days: 7,
+        overdue_cutoff_days: 5,
+        course_sort_order: "due_date",
+        fit_viewport: params.get("shot") === "1" ? true : undefined,
+        viewport_height: layout === "portrait" || params.get("shot") === "1" ? "100dvh" : undefined,
+      });
+      const hass = buildHass({ studentCount, overdueMode });
+      card.hass = hass;
+      document.getElementById("card-root").appendChild(card);
+
+      const students = hass.states["sensor.canvas_students"].attributes.student;
+      if (select) {
+        const index = Math.max(1, Number(select)) - 1;
+        const chosen = students[index] || students[0];
+        card.selectStudent(chosen.id);
+      }
+
+      if (params.get("overlay") === "1") {
+        const overlayStudent = select
+          ? students[Math.max(1, Number(select)) - 1] || students[0]
+          : students[0];
+        card.openOverlay(overlayStudent.id);
+        if (params.get("day") === "today") card.selectOverlayDay("today");
+        const started = Date.now();
+        while (!card.shadowRoot.querySelector(".chw-overlay.is-open") && Date.now() - started < 1500) {
+          await new Promise((resolve) => setTimeout(resolve, 40));
+        }
+        await new Promise((resolve) => setTimeout(resolve, 400));
+      }
+
+      if (expand) {
+        const selectedId = select
+          ? String((students[Math.max(1, Number(select)) - 1] || students[0]).id)
+          : String(students[0].id);
+        const assignment = hass.states["sensor.canvas_assignments"].attributes.assignment.find(
+          (item) => String(item.student_id) === selectedId
+        );
+        if (assignment) card.expandAssignment(assignment.id);
+      }
+
+      window.__PREVIEW_READY = true;
+      window.__PREVIEW_CARD_COUNT = document.querySelectorAll(
+        "canvas-homework-landscape, canvas-homework-portrait"
+      ).length;
+      window.__PREVIEW_PICKER = (window.customCards || []).map((entry) => entry.type);
+    </script>
+  </body>
+</html>

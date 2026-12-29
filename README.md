@@ -1,0 +1,205 @@
+# Canvas Homework Plus for Home Assistant
+
+Show a child's [Canvas LMS](https://www.instructure.com/canvas) homework on a Home Assistant dashboard, with optional notifications when assignments appear or are turned in.
+
+This integration was written against the public [Canvas REST API](https://canvas.instructure.com/doc/api/). It was inspired by earlier community Canvas dashboards, including [schwartzpub/canvas_hassio](https://github.com/schwartzpub/canvas_hassio), [thomergil/canvas_hassio](https://github.com/thomergil/canvas_hassio), and [Hoodwinks/canvas_homework](https://github.com/Hoodwinks/canvas_homework). Those projects did not ship a license, so this repository does not include their code.
+
+## Features
+
+- Two Lovelace cards: **Canvas Homework Landscape** for wide dashboards and **Canvas Homework Portrait** for vertical kiosks
+- Weekly stacked bar chart of homework points, colored by class
+- Assignment list grouped by student, then class, with due-today, due-tomorrow, overdue, and missing styling
+- Expand a row for the description, points, due time, submission status, and Canvas link
+- Sensors for students, courses, assignments, and submissions
+- Events for new and completed homework
+- Parent setup with a live token check, student discovery, and overdue handling
+
+## Installation
+
+### Step 1: Get a Canvas API Token
+
+1. Log into Canvas as a parent at `https://yourschool.instructure.com`
+2. Go to **Account → Settings**
+3. Under **Approved Integrations**, click **+ New Access Token**
+4. Enter a purpose (for example, "Home Assistant"), click **Generate Token**
+5. Copy the token immediately. Canvas will not show it again.
+
+### Step 2: Install the integration
+
+1. In HACS, open the three-dot menu → **Custom repositories**
+2. Add this repository's URL and set the type to **Integration**
+3. Find **Canvas Homework Plus** in HACS and click **Install**
+4. Restart Home Assistant (`ha core restart`)
+
+HACS copies this repository into `custom_components/canvas_homework_plus` because `hacs.json` sets `content_in_root`.
+
+### Step 3: Configure
+
+1. Go to **Settings → Devices & Services → Integrations**
+2. Click **Add Integration**, search for **Canvas Homework Plus**
+3. Enter the school Canvas address. `yourschool.instructure.com` or a full Canvas link both work.
+4. Paste a personal access token. A parent or observer account creates one under **Account → Settings → New Access Token**.
+5. Choose up to 3 students and edit the names shown on the dashboard. If the login is a student account with no linked students, confirm that you want to track that account.
+6. Choose refresh timing, how many days ahead to keep, and how overdue work should appear.
+
+Overdue choices:
+
+- **Show every item past its due date as overdue**
+- **Only show items Canvas marks as missing** (default). Canvas sets the submission `missing` flag when a teacher or late policy marks the work missing. This avoids treating late grading as overdue.
+- **Hide overdue work**
+
+Open **Configure** later to change those options, hide a class, or set a class color.
+
+If Canvas later rejects the token, Home Assistant asks for a new one. The saved token is redacted from diagnostics and is not written to the log.
+
+### Migrating from the earlier `canvas` integration
+
+This release uses a new domain, `canvas_homework_plus`. Home Assistant will not upgrade an existing `canvas` entry in place.
+
+1. Remove the old Canvas integration if it is still installed.
+2. Add **Canvas Homework Plus** and paste the school URL and token again.
+3. Update dashboard resources to `/canvas_homework_plus/frontend/canvas-homework-cards.js`.
+4. Keep the landscape and portrait card types. The cards still look for `sensor.canvas_students`, `sensor.canvas_courses`, `sensor.canvas_assignments`, and `sensor.canvas_submissions` when Home Assistant assigns those entity ids from the sensor names.
+5. Update automations to the new events `canvas_homework_plus_new` and `canvas_homework_plus_done`.
+
+### Step 4: Add a dashboard card
+
+The integration registers one frontend module when it loads. After configuring the integration, hard-refresh the browser (Ctrl+Shift+R / Cmd+Shift+R), then:
+
+1. Edit the dashboard
+2. Click **Add Card**
+3. Search for **Canvas Homework**
+4. Choose **Canvas Homework Landscape** or **Canvas Homework Portrait**
+5. Adjust the visual editor, or switch to YAML
+
+Landscape example:
+
+```yaml
+type: custom:canvas-homework-landscape
+title: Canvas Homework
+look_ahead_days: 7
+overdue_cutoff_days: 5
+course_sort_order: due_date
+entities:
+  - entity: sensor.canvas_students
+  - entity: sensor.canvas_courses
+  - entity: sensor.canvas_assignments
+  - entity: sensor.canvas_submissions
+```
+
+Portrait kiosk example:
+
+```yaml
+type: custom:canvas-homework-portrait
+title: Homework this week
+look_ahead_days: 7
+overdue_cutoff_days: 5
+course_sort_order: due_date
+```
+
+#### Card options
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `title` | `Canvas Homework` | Card header. Set to `""` to hide the title. |
+| `look_ahead_days` | `7` | How many days ahead the assignment list includes. |
+| `overdue_cutoff_days` | `5` | How many days back the list still shows overdue work when the integration is set to show every past-due item. |
+| `overdue_mode` | from the integration | Optional card override: `due_date`, `missing`, or `hidden`. |
+| `course_sort_order` | `due_date` | `due_date` or `alphabetical`. |
+| `students` | all, up to 3 | Optional list of student ids or names to show. |
+| `entities` | Canvas sensors | Optional. The cards also accept `students`, `courses`, `assignments`, and `submissions` entity ids. |
+| `student_select` | portrait on, landscape off | When on, tapping a chart or student chip shows only that student's list. |
+| `default_student` | first student | Student id or name selected when nothing is stored for this session. |
+| `fit_viewport` | portrait on, landscape off | Keep the card within the viewport and scroll the assignment list internally. |
+| `viewport_height` | `100dvh` | CSS height used when the card fits the viewport, for example `100dvh` or `1920`. |
+| `overlay_idle_seconds` | `60` | Close the enlarged chart overlay after this many idle seconds. |
+
+The chart always covers today through the next 7 days (8 bars). Each day shows a point total above the stacked bar. Thin dividers separate assignments, including two assignments from the same class. Each assignment is a segment sized by `points_possible`. Assignments with no points use a small minimum segment. Class colors stay distinct within each student.
+
+The cards read the overdue setting from the assignment sensor. When overdue work is hidden, past-due rows and overdue styling stay off the list and the charts. When the setting is missing-only, a past-due item appears only if Canvas marked the submission missing.
+
+The portrait card selects one student at a time. The selected chart is highlighted, the other charts are dimmed, and the chip row above the list shows each student's open and today counts. The selection is remembered in `sessionStorage` across Home Assistant re-renders. With one student, the selection controls are hidden.
+
+Each chart has an enlarge button in the top-right corner. It opens an in-card overlay with a larger week chart, segment labels, the legend, and daily totals. Tap a bar to list that day's assignments. Close the overlay with the X button, a backdrop tap, Escape, or the idle timeout. On a multi-student card, use the arrows or a swipe to move between students. The enlarge button does not change the selected student by itself.
+
+Row colors:
+
+- Red: due today
+- Yellow: due tomorrow
+- Neutral: due later
+- Darker red: overdue, when that mode is on
+- Purple accent: missing
+
+Click a row to expand the description snippet, points, due time, submission status, and Canvas link.
+
+## Sensors
+
+| Sensor | Description |
+|--------|-------------|
+| `sensor.canvas_students` | Tracked students |
+| `sensor.canvas_courses` | Their courses. Each course also includes `student_id` when known. |
+| `sensor.canvas_assignments` | Homework kept by the current options, including `overdue_mode`. |
+| `sensor.canvas_submissions` | Submitted work and grades |
+| `sensor.canvas_homework_events` | Per-student assignment tracking |
+
+## Automations
+
+The integration fires two events:
+
+- **`canvas_homework_plus_new`** — new assignment detected
+- **`canvas_homework_plus_done`** — assignment submitted
+
+### Example: Notify on new homework
+
+```yaml
+alias: New Homework Alert
+trigger:
+  - platform: event
+    event_type: canvas_homework_plus_new
+action:
+  - service: notify.mobile_app_your_phone
+    data:
+      title: "New Homework for {{ trigger.event.data.student_name }}"
+      message: >
+        {{ trigger.event.data.assignment_name }}
+        in {{ trigger.event.data.course_name }}
+        — due {{ trigger.event.data.due_at }}
+```
+
+### Event data
+
+**`canvas_homework_plus_new`:** `student_name`, `student_id`, `student_short_name`, `assignment_name`, `assignment_id`, `course_name`, `due_at`, `points_possible`, `html_url`, `timestamp`
+
+**`canvas_homework_plus_done`:** all of the above plus `submitted_at`, `score`, `grade`
+
+## Preview the cards
+
+The `preview/` folder is a standalone harness with invented sample data for three students. It is not installed into Home Assistant.
+
+```bash
+python3 -m http.server 8765
+```
+
+Then open:
+
+- Landscape: `http://127.0.0.1:8765/preview/index.html?card=landscape&students=3`
+- Portrait: `http://127.0.0.1:8765/preview/index.html?card=portrait&students=3`
+- Overdue hidden: add `&overdue=hidden`
+- Show every past-due item: add `&overdue=due_date`
+- Options form: `http://127.0.0.1:8765/preview/config-flow.html?step=options`
+
+## License
+
+See [LICENSE.TODO](LICENSE.TODO). The owner still needs to choose a license.
+
+## Updating
+
+Update through the HACS UI, then restart Home Assistant (`ha core restart`).
+
+## Troubleshooting
+
+**Sensors show "unavailable":** Check that the API token has not expired. In Canvas, go to Account → Settings → Approved Integrations.
+
+**Card not showing:** Hard-refresh the browser. If it still does not appear, restart Home Assistant. The card module is served from `/canvas_homework_plus/frontend/canvas-homework-cards.js`.
+
+**Card appears twice:** Open **Settings → Dashboards → Resources** and delete extra Canvas card URLs, leaving only `/canvas_homework_plus/frontend/canvas-homework-cards.js`.

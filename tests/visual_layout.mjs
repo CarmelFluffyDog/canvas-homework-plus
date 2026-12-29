@@ -1,0 +1,235 @@
+#!/usr/bin/env node
+/**
+ * Automated layout checks for 1, 2, and 3 students on both cards.
+ * Uses Chrome DevTools Protocol so the preview can render before assertions.
+ */
+import { spawn } from "node:child_process";
+import { mkdir, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const ARTIFACTS = "/opt/cursor/artifacts";
+const PAGE_PORT = 8765;
+const DEBUG_PORT = 9233;
+
+const CASES = [
+  { card: "portrait", students: 1, width: 1080, height: 1920, shot: "portrait_1_student_1080x1920_r4.png" },
+  { card: "portrait", students: 2, width: 1080, height: 1920, shot: "portrait_2_students_1080x1920_r4.png" },
+  { card: "portrait", students: 3, width: 1080, height: 1920 },
+  { card: "landscape", students: 1, width: 1920, height: 1080, shot: "landscape_1_student_1920x1080_r4b.png" },
+  { card: "landscape", students: 2, width: 1920, height: 1080, shot: "landscape_2_students_1920x1080_r4b.png" },
+  { card: "landscape", students: 3, width: 1920, height: 1080 },
+  { card: "landscape", students: 2, width: 400, height: 900, shot: "phone_2_students_400_r4.png" },
+];
+
+const CONFIG_SHOTS = [
+  { step: "user", file: "config_flow_step_url_r4.png" },
+  { step: "error", file: "config_flow_error_invalid_token_r4.png" },
+  { step: "students", file: "config_flow_step_students_r4.png" },
+  { step: "self", file: "config_flow_step_self_r4.png" },
+  { step: "options", file: "config_flow_options_r4.png" },
+  { step: "courses", file: "config_flow_options_courses_r4.png" },
+  { step: "reauth", file: "config_flow_reauth_r4.png" },
+];
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForHttp(url, timeoutMs = 10000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    try {
+      const response = await fetch(url);
+      if (response.ok) return;
+    } catch {
+      // retry
+    }
+    await sleep(150);
+  }
+  throw new Error(`Timed out waiting for ${url}`);
+}
+
+async function portFree(port) {
+  return new Promise((resolve) => {
+    const server = createServer();
+    server.once("error", () => resolve(false));
+    server.once("listening", () => server.close(() => resolve(true)));
+    server.listen(port, "127.0.0.1");
+  });
+}
+
+class Cdp {
+  constructor(ws) {
+    this.ws = ws;
+    this.nextId = 1;
+    this.pending = new Map();
+    this.ws.addEventListener("message", (event) => {
+      const message = JSON.parse(event.data);
+      if (message.id && this.pending.has(message.id)) {
+        const { resolve, reject } = this.pending.get(message.id);
+        this.pending.delete(message.id);
+        if (message.error) reject(new Error(JSON.stringify(message.error)));
+        else resolve(message.result);
+      }
+    });
+  }
+
+  send(method, params = {}) {
+    const id = this.nextId++;
+    this.ws.send(JSON.stringify({ id, method, params }));
+    return new Promise((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+    });
+  }
+}
+
+async function connectPage() {
+  const targets = await fetch(`http://127.0.0.1:${DEBUG_PORT}/json/list`).then((r) => r.json());
+  const page = targets.find((target) => target.type === "page") || targets[0];
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve);
+    ws.addEventListener("error", reject);
+  });
+  return new Cdp(ws);
+}
+
+async function evaluate(cdp, expression) {
+  const result = await cdp.send("Runtime.evaluate", {
+    expression,
+    awaitPromise: true,
+    returnByValue: true,
+  });
+  if (result.exceptionDetails) {
+    throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+  }
+  return result.result?.value;
+}
+
+async function open(cdp, url, width, height) {
+  await cdp.send("Emulation.setDeviceMetricsOverride", {
+    width,
+    height,
+    deviceScaleFactor: 1,
+    mobile: width <= 500,
+  });
+  await cdp.send("Page.navigate", { url });
+  const ready = await evaluate(
+    cdp,
+    `new Promise((resolve) => {
+      const start = Date.now();
+      const tick = () => {
+        if (window.__PREVIEW_READY) return resolve(true);
+        if (Date.now() - start > 8000) return resolve(false);
+        setTimeout(tick, 50);
+      };
+      tick();
+    })`
+  );
+  if (!ready) throw new Error(`Preview did not become ready: ${url}`);
+}
+
+async function main() {
+  await mkdir(ARTIFACTS, { recursive: true });
+  let server = null;
+  if (await portFree(PAGE_PORT)) {
+    server = spawn("python3", ["-m", "http.server", String(PAGE_PORT), "--bind", "127.0.0.1"], {
+      cwd: ROOT,
+      stdio: "ignore",
+    });
+  }
+  await waitForHttp(`http://127.0.0.1:${PAGE_PORT}/preview/index.html`);
+
+  const chrome = spawn(
+    "google-chrome",
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-first-run",
+      "--no-default-browser-check",
+      "--hide-scrollbars",
+      `--remote-debugging-port=${DEBUG_PORT}`,
+      "--user-data-dir=/tmp/chrome-canvas-visual",
+      "about:blank",
+    ],
+    { stdio: "ignore" }
+  );
+
+  try {
+    await waitForHttp(`http://127.0.0.1:${DEBUG_PORT}/json/version`);
+    const cdp = await connectPage();
+    await cdp.send("Page.enable");
+    await cdp.send("Runtime.enable");
+
+    for (const testCase of CASES) {
+      const url = `http://127.0.0.1:${PAGE_PORT}/preview/index.html?card=${testCase.card}&students=${testCase.students}&theme=light&shot=1`;
+      await open(cdp, url, testCase.width, testCase.height);
+      const metrics = await evaluate(
+        cdp,
+        `(() => {
+          const card = document.querySelector("canvas-homework-landscape, canvas-homework-portrait");
+          const root = card.shadowRoot;
+          const charts = [...root.querySelectorAll("svg.chw-chart")];
+          const tabs = root.querySelectorAll(".chw-student-tab").length;
+          const chartWidth = charts[0]?.getBoundingClientRect().width || 0;
+          const cardWidth = card.getBoundingClientRect().width;
+          return {
+            charts: charts.length,
+            tabs,
+            chartWidth,
+            cardWidth,
+            cardBottom: card.getBoundingClientRect().bottom,
+            expandButtons: root.querySelectorAll(".chw-expand-btn").length,
+          };
+        })()`
+      );
+      if (metrics.charts !== testCase.students) {
+        throw new Error(`${testCase.card} ${testCase.students}: expected ${testCase.students} charts, got ${metrics.charts}`);
+      }
+      if (metrics.expandButtons !== testCase.students) {
+        throw new Error(`${testCase.card} ${testCase.students}: expected enlarge buttons for each student`);
+      }
+      if (testCase.students === 1 && metrics.tabs !== 0) {
+        throw new Error(`${testCase.card}: selector should be hidden for 1 student`);
+      }
+      if (testCase.card === "portrait" && testCase.students > 1 && testCase.width > 820 && metrics.tabs !== testCase.students) {
+        throw new Error(`portrait ${testCase.students}: expected student selector chips`);
+      }
+      if (testCase.students === 1 && metrics.chartWidth < metrics.cardWidth * 0.7) {
+        throw new Error(`${testCase.card} 1 student chart is too narrow (${metrics.chartWidth} of ${metrics.cardWidth})`);
+      }
+      if (testCase.card === "portrait" && metrics.cardBottom > testCase.height + 1) {
+        throw new Error(`${testCase.card} ${testCase.students}: card extends past the viewport`);
+      }
+      if (testCase.shot) {
+        const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+        const dest = path.join(ARTIFACTS, testCase.shot);
+        await writeFile(dest, Buffer.from(image.data, "base64"));
+        console.log(`saved ${dest}`);
+      } else {
+        console.log(`checked ${testCase.card} ${testCase.students} students at ${testCase.width}x${testCase.height}`);
+      }
+    }
+
+    for (const shot of CONFIG_SHOTS) {
+      await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
+      const step = await evaluate(cdp, "window.__PREVIEW_STEP");
+      if (step !== shot.step) throw new Error(`config flow step ${shot.step} did not render`);
+      const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+      const dest = path.join(ARTIFACTS, shot.file);
+      await writeFile(dest, Buffer.from(image.data, "base64"));
+      console.log(`saved ${dest}`);
+    }
+  } finally {
+    chrome.kill("SIGTERM");
+    if (server) server.kill("SIGTERM");
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});
