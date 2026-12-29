@@ -326,6 +326,120 @@ def _clean_comments(submission: dict[str, Any]) -> list[dict[str, Any]]:
     return comments
 
 
+UNTITLED_ASSIGNMENT = "Untitled assignment"
+PARENT_BIG_MAX_DAYS = 60
+
+
+def _assignment_name(assignment: dict[str, Any], *fallbacks: Any) -> str:
+    """Best available assignment title; never the "Assignment <id>" placeholder."""
+    for value in (assignment.get("name"), assignment.get("title"), *fallbacks):
+        text = str(value).strip() if value not in (None, "") else ""
+        if text:
+            return text
+    return UNTITLED_ASSIGNMENT
+
+
+class AssignmentLookup:
+    """Assignment metadata by (course, assignment), with embedded submission data first.
+
+    Canvas submissions fetched with include[]=assignment carry the assignment
+    itself, which covers graded or missing work whose assignment is not in the
+    course assignment list the coordinator loaded.
+    """
+
+    def __init__(self, raw_assignments: list[dict[str, Any]], course_ids: set[str] | None = None) -> None:
+        self.by_key: dict[tuple[str, str], dict[str, Any]] = {}
+        self.by_id: dict[str, dict[str, Any]] = {}
+        for assignment in raw_assignments or []:
+            if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
+                continue
+            cid = str(assignment.get("course_id") or "")
+            aid = str(assignment["id"])
+            if course_ids is None or cid in course_ids:
+                self.by_key.setdefault((cid, aid), assignment)
+            self.by_id.setdefault(aid, assignment)
+
+    def listed(self, course_id: str, assignment_id: str) -> dict[str, Any]:
+        found = self.by_key.get((course_id, assignment_id))
+        if found is None:
+            found = self.by_id.get(assignment_id)
+        return found or {}
+
+    def for_submission(self, submission: dict[str, Any], course_id: str, assignment_id: str) -> dict[str, Any]:
+        listed = self.listed(course_id, assignment_id)
+        embedded = submission.get("assignment") if isinstance(submission, dict) else None
+        if not isinstance(embedded, dict) or not embedded:
+            return listed
+        merged = dict(listed)
+        for key in ("name", "title", "points_possible", "due_at", "html_url", "course_id", "grading_type"):
+            value = embedded.get(key)
+            if value not in (None, "") or key not in merged:
+                if value not in (None, "") or merged.get(key) in (None, ""):
+                    merged[key] = value if value not in (None, "") else merged.get(key)
+        if embedded.get("points_possible") is not None:
+            merged["points_possible"] = embedded.get("points_possible")
+        return merged
+
+
+def assignments_with_embedded(
+    raw_assignments: list[dict[str, Any]],
+    raw_submissions: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Course assignments plus any assignment embedded in a submission but missing from that list."""
+    rows = [a for a in raw_assignments or [] if isinstance(a, dict)]
+    known = {
+        (str(a.get("course_id") or ""), str(a.get("id")))
+        for a in rows
+        if a.get("id") not in (None, "")
+    }
+    known_ids = {aid for _cid, aid in known}
+    extra: dict[tuple[str, str], dict[str, Any]] = {}
+    for submission in raw_submissions or []:
+        if not isinstance(submission, dict):
+            continue
+        embedded = submission.get("assignment")
+        if not isinstance(embedded, dict):
+            continue
+        aid = str(embedded.get("id") or submission.get("assignment_id") or "")
+        cid = str(submission.get("course_id") or embedded.get("course_id") or "")
+        if not aid or not cid:
+            continue
+        if (cid, aid) in known or aid in known_ids:
+            continue
+        item = extra.get((cid, aid))
+        if item is None:
+            item = dict(embedded)
+            item["id"] = embedded.get("id") or submission.get("assignment_id")
+            item["course_id"] = cid
+            item.pop("student_id", None)
+            item["student_ids"] = []
+            extra[(cid, aid)] = item
+        owner = submission_owner(submission)
+        if owner and owner not in item["student_ids"]:
+            item["student_ids"].append(owner)
+    return [*rows, *extra.values()]
+
+
+def _submission_score(submission: dict[str, Any]) -> float | None:
+    """Points awarded on a submission.
+
+    Uses submission.score only (already net of any late penalty in points_deducted).
+    Never falls back to points_possible. If score is missing but the posted grade is a
+    plain number (points grading), that number is the awarded score.
+    """
+    score = _to_float(submission.get("score"))
+    if score is not None:
+        return score
+    grade = submission.get("grade")
+    if isinstance(grade, str):
+        text = grade.strip()
+        if text and all(ch.isdigit() or ch == "." for ch in text) and text.count(".") <= 1:
+            return _to_float(text)
+    elif isinstance(grade, (int, float)) and not isinstance(grade, bool):
+        return _to_float(grade)
+    return None
+
+
 def build_recently_graded(
     raw_assignments: list[dict[str, Any]],
     raw_submissions: list[dict[str, Any]],
@@ -339,14 +453,7 @@ def build_recently_graded(
         for c in shown_courses
         if isinstance(c, dict) and c.get("id") not in (None, "")
     }
-    assign_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for assignment in raw_assignments:
-        if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
-            continue
-        cid = str(assignment.get("course_id") or "")
-        if cid not in course_by_id:
-            continue
-        assign_by_key.setdefault((cid, str(assignment["id"])), assignment)
+    lookup = AssignmentLookup(raw_assignments, set(course_by_id))
 
     course_avg = {
         (str(g["student_id"]), str(g["course_id"])): g.get("current_score")
@@ -365,20 +472,41 @@ def build_recently_graded(
         sid = submission_owner(submission)
         if not sid:
             continue
-        score = _to_float(submission.get("score"))
         graded_at = submission.get("graded_at")
         state = str(submission.get("workflow_state") or "")
-        if score is None or (not graded_at and state != "graded"):
+        excused = bool(submission.get("excused"))
+        graded = bool(graded_at) or state == "graded" or excused
+        if not graded:
             continue
+        score = _submission_score(submission)
         dedupe_key = (sid, cid, aid)
         if dedupe_key in seen:
             continue
         seen.add(dedupe_key)
 
-        assignment = assign_by_key.get((cid, aid), {})
+        assignment = lookup.for_submission(submission, cid, aid)
         course = course_by_id[cid]
         points_possible = _to_float(assignment.get("points_possible"))
-        percent = round((score / points_possible) * 100.0, 1) if points_possible and points_possible > 0 else None
+        grading_type = str(assignment.get("grading_type") or submission.get("grading_type") or "").lower() or None
+        if grading_type == "not_graded":
+            continue
+        # Percent is always points awarded / points possible, never derived from points possible alone.
+        percent = (
+            round((score / points_possible) * 100.0, 1)
+            if score is not None and points_possible and points_possible > 0 and not excused
+            else None
+        )
+        grade_text = str(submission.get("grade")).strip() if submission.get("grade") not in (None, "") else None
+        if excused:
+            score_display = "excused"
+        elif grading_type == "pass_fail":
+            score_display = "pass_fail"
+        elif grading_type in ("letter_grade", "gpa_scale"):
+            score_display = "letter"
+        elif score is None:
+            score_display = "unscored"
+        else:
+            score_display = "points"
         items.append(
             {
                 "student_id": sid,
@@ -386,11 +514,15 @@ def build_recently_graded(
                 "course_name": course.get("name") or f"Course {cid}",
                 "color": course.get("color"),
                 "assignment_id": aid,
-                "assignment_name": assignment.get("name") or f"Assignment {aid}",
+                "assignment_name": _assignment_name(assignment),
                 "score": score,
                 "points_possible": points_possible,
                 "percent": percent,
-                "grade": str(submission.get("grade")) if submission.get("grade") not in (None, "") else None,
+                "grade": grade_text,
+                "grading_type": grading_type,
+                "excused": excused,
+                "score_display": score_display,
+                "points_deducted": _to_float(submission.get("points_deducted")),
                 "graded_at": graded_at or submission.get("submitted_at"),
                 "comments": _clean_comments(submission),
                 "course_average": course_avg.get((sid, cid)),
@@ -424,14 +556,7 @@ def build_missing_work(
         for c in shown_courses
         if isinstance(c, dict) and c.get("id") not in (None, "")
     }
-    assign_by_key: dict[tuple[str, str], dict[str, Any]] = {}
-    for assignment in raw_assignments:
-        if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
-            continue
-        cid = str(assignment.get("course_id") or "")
-        if cid not in course_by_id:
-            continue
-        assign_by_key.setdefault((cid, str(assignment["id"])), assignment)
+    lookup = AssignmentLookup(raw_assignments, set(course_by_id))
 
     seen: set[tuple[str, str, str]] = set()
     missing_items: list[dict[str, Any]] = []
@@ -449,7 +574,7 @@ def build_missing_work(
             continue
         seen.add((sid, cid, aid))
 
-        assignment = assign_by_key.get((cid, aid), {})
+        assignment = lookup.for_submission(submission, cid, aid)
         course = course_by_id[cid]
         due = parse_due(assignment.get("due_at"))
         seconds_late = submission.get("seconds_late")
@@ -466,10 +591,11 @@ def build_missing_work(
                 "course_name": course.get("name") or f"Course {cid}",
                 "color": course.get("color"),
                 "assignment_id": aid,
-                "assignment_name": assignment.get("name") or f"Assignment {aid}",
+                "assignment_name": _assignment_name(assignment),
                 "due_at": assignment.get("due_at"),
                 "days_late": days_late,
-                "points_possible": _to_float(assignment.get("points_possible")) or 0.0,
+                "score": _to_float(submission.get("score")) or 0.0,
+                "points_possible": _to_float(assignment.get("points_possible")),
                 "html_url": assignment.get("html_url"),
             }
         )
@@ -491,10 +617,14 @@ def build_upcoming_big(
     raw_submissions: list[dict[str, Any]],
     shown_courses: list[dict[str, Any]],
     now: datetime | None = None,
-    days_ahead: int = UPCOMING_BIG_DAYS,
-    limit_per_student: int = 8,
+    days_ahead: int = PARENT_BIG_MAX_DAYS,
+    limit_per_student: int = 40,
 ) -> list[dict[str, Any]]:
-    """Find highest-point upcoming assignments (and tests/quizzes/exams/projects) in the next ~2 weeks."""
+    """Find highest-point upcoming assignments (and tests/quizzes/exams/projects).
+
+    Returns everything due within days_ahead (60 by default) so the parent card
+    can apply its own "look ahead" and "worth at least" options.
+    """
     current = now or datetime.now(timezone.utc)
     today = current.astimezone(timezone.utc).date()
     horizon = today + timedelta(days=days_ahead)
@@ -514,7 +644,7 @@ def build_upcoming_big(
 
     seen: set[tuple[str, str, str]] = set()
     candidates: list[dict[str, Any]] = []
-    for assignment in raw_assignments:
+    for assignment in assignments_with_embedded(raw_assignments, raw_submissions):
         if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
             continue
         cid = str(assignment.get("course_id") or "")
@@ -555,7 +685,7 @@ def build_upcoming_big(
                     "course_name": course.get("name") or f"Course {cid}",
                     "color": course.get("color"),
                     "assignment_id": aid,
-                    "assignment_name": assignment.get("name") or f"Assignment {aid}",
+                    "assignment_name": _assignment_name(assignment),
                     "due_at": assignment.get("due_at"),
                     "points_possible": points,
                     "is_major": tag is not None,
@@ -791,7 +921,12 @@ def build_weekly_summary(
 
         if s_missing:
             pts = int(round(sum(float(m.get("points_possible") or 0) for m in s_missing)))
-            top = ", ".join(f"{m['assignment_name']} ({int(round(m['points_possible']))} pts)" for m in s_missing[:3])
+            top = ", ".join(
+                f"{m['assignment_name']} ({int(round(float(m['points_possible'])))} pts)"
+                if m.get("points_possible")
+                else f"{m['assignment_name']} (no points)"
+                for m in s_missing[:3]
+            )
             lines.append(f"  Missing work: {len(s_missing)} item(s), {pts} pts at stake — {top}")
         else:
             lines.append("  Missing work: None")

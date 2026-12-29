@@ -9,7 +9,7 @@
  * No external libraries or CDN imports. Inline SVG + bundled Lexend font.
  */
 
-const PARENT_CARD_VERSION = "1.1.1";
+const PARENT_CARD_VERSION = "1.1.2";
 
 const FONT_URL = (() => {
   try {
@@ -18,6 +18,19 @@ const FONT_URL = (() => {
     return "/canvas_homework_plus/frontend/fonts/lexend-latin-variable.ttf";
   }
 })();
+/** True when Home Assistant renders this card as a preview in the card picker or editor. */
+function isPickerPreview(el) {
+  if (el.preview === true) return true;
+  let node = el;
+  for (let depth = 0; node && depth < 40; depth += 1) {
+    const tag = String(node.localName || "").toLowerCase();
+    if (tag === "hui-card-picker" || tag === "hui-card-preview" || tag === "hui-dialog-edit-card") return true;
+    if (node.classList && node.classList.contains("preview") && tag.startsWith("hui-")) return true;
+    node = node.parentNode || node.host || null;
+  }
+  return false;
+}
+
 const FONT_STACK = '"Lexend", "Nunito", "Segoe UI", Roboto, system-ui, sans-serif';
 
 const COURSE_PALETTE = [
@@ -43,6 +56,8 @@ const DEFAULT_CONFIG = {
   show_missing: true,
   show_upcoming: true,
   low_score_threshold: 70,
+  big_lookahead_days: 14,
+  big_min_points: 0,
   default_student: "",
   grades_entity: "sensor.canvas_grades",
   students_entity: "sensor.canvas_students",
@@ -109,6 +124,69 @@ function formatDueShort(iso, nowDate) {
   if (diffDays === 0) return "Today";
   if (diffDays === 1) return "Tomorrow";
   return dt.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+function clampNumber(value, fallback, low, high) {
+  const num = Number(value);
+  if (value == null || value === "" || !Number.isFinite(num)) return fallback;
+  return Math.min(high, Math.max(low, Math.round(num)));
+}
+
+function bigLookaheadDays(config) {
+  return clampNumber(config?.big_lookahead_days, 14, 7, 60);
+}
+
+function bigMinPoints(config) {
+  const num = Number(config?.big_min_points);
+  if (config?.big_min_points == null || config?.big_min_points === "" || !Number.isFinite(num)) return 0;
+  return Math.max(0, num);
+}
+
+function assignmentTitle(item) {
+  const name = String(item?.assignment_name ?? "").trim();
+  // Older snapshots could store the "Assignment <id>" placeholder; never show it.
+  if (!name || /^Assignment\s+\d+$/.test(name)) return "Untitled assignment";
+  return name;
+}
+
+function missingPointsLabel(item) {
+  const possible = item?.points_possible;
+  if (possible == null || possible === "" || !(Number(possible) > 0)) return "No points";
+  const score = item?.score == null || item?.score === "" ? 0 : Number(item.score);
+  return `${fmtPts(score)} / ${fmtPts(possible)} pts`;
+}
+
+function gradedScoreText(item) {
+  // Returns { main, sub } for the score column. Never substitutes points possible for a missing score.
+  const kind = item?.score_display;
+  const possible = item?.points_possible;
+  const hasPossible = possible != null && possible !== "" && Number(possible) > 0;
+  const hasScore = item?.score != null && item?.score !== "" && Number.isFinite(Number(item.score));
+  if (kind === "excused" || item?.excused) return { main: "Excused", sub: "" };
+  if (kind === "pass_fail") {
+    const g = String(item.grade || "").toLowerCase();
+    const main = g === "complete" || g === "pass" ? "Complete" : g === "incomplete" || g === "fail" ? "Incomplete" : (item.grade || "Graded");
+    return { main, sub: hasScore && hasPossible ? `${fmtPts(item.score)} / ${fmtPts(possible)} pts` : "" };
+  }
+  if (kind === "letter" && item.grade) {
+    return {
+      main: String(item.grade),
+      sub: hasScore && hasPossible ? `${fmtPts(item.score)} / ${fmtPts(possible)} pts` : hasScore ? `${fmtPts(item.score)} pts` : "",
+    };
+  }
+  if (!hasScore) return { main: item?.grade ? String(item.grade) : "Graded", sub: "" };
+  const main = item.percent != null ? `${fmtScore(item.percent)}%` : (item.grade ? String(item.grade) : `${fmtPts(item.score)}`);
+  const sub = hasPossible ? `${fmtPts(item.score)} / ${fmtPts(possible)} pts` : `${fmtPts(item.score)} pts`;
+  return { main, sub };
+}
+
+function dayDiff(iso, nowDate) {
+  if (!iso) return null;
+  const dt = new Date(iso);
+  if (Number.isNaN(dt.getTime())) return null;
+  const today = new Date(nowDate.getFullYear(), nowDate.getMonth(), nowDate.getDate());
+  const dueDay = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate());
+  return Math.round((dueDay - today) / 86400000);
 }
 
 function isLowScore(item, threshold) {
@@ -390,6 +468,24 @@ function parentStyles() {
       --cgp-warn-bg: color-mix(in srgb, #e69f00 16%, var(--cgp-bg));
       --cgp-bad: #c62828;
       --cgp-bad-bg: color-mix(in srgb, #c62828 13%, var(--cgp-bg));
+    }
+    /* Card picker / editor preview: keep it short with a fade instead of a very tall scrolling preview. */
+    :host([data-picker-preview]) {
+      display: block;
+      max-height: 460px;
+      overflow: hidden;
+      position: relative;
+      border-radius: var(--ha-card-border-radius, 12px);
+    }
+    :host([data-picker-preview])::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 90px;
+      pointer-events: none;
+      background: linear-gradient(to bottom, transparent, var(--ha-card-background, var(--card-background-color, #ffffff)));
     }
     ha-card {
       display: block;
@@ -1081,6 +1177,11 @@ class CanvasGradesParentCard extends HTMLElement {
     this._render();
   }
 
+  connectedCallback() {
+    // HA may flag preview cards after they are attached; re-check once connected.
+    this.toggleAttribute("data-picker-preview", isPickerPreview(this));
+  }
+
   set hass(hass) {
     this._hass = hass;
     const sig = this._stateSignature();
@@ -1169,6 +1270,7 @@ class CanvasGradesParentCard extends HTMLElement {
 
   _render() {
     if (!this.shadowRoot) return;
+    this.toggleAttribute("data-picker-preview", isPickerPreview(this));
     const { students, courseGrades, recentlyGraded, missingWork, upcomingBig, studentSummaries } = this._data();
     const now = this._now();
 
@@ -1208,7 +1310,17 @@ class CanvasGradesParentCard extends HTMLElement {
         ? Math.round((gradedCourses.reduce((acc, c) => acc + Number(c.current_score), 0) / gradedCourses.length) * 10) / 10
         : null
     );
-    const missingPts = Math.round(sMissing.reduce((acc, m) => acc + Number(m.points_possible || 0), 0));
+    const missingPts = Math.round(sMissing.reduce((acc, m) => acc + Number(m.points_possible || 0), 0) * 10) / 10;
+    const bigDays = bigLookaheadDays(this._config);
+    const bigMin = bigMinPoints(this._config);
+    const bigPool = sUpcoming.filter((u) => {
+      const diff = dayDiff(u.due_at, now);
+      return diff != null && diff >= 0 && diff <= bigDays;
+    });
+    const sBig = (bigMin > 0
+      ? bigPool.filter((u) => Number(u.points_possible || 0) >= bigMin || u.is_major)
+      : bigPool
+    ).sort((a, b) => Number(b.points_possible || 0) - Number(a.points_possible || 0));
 
     const chipsHtml =
       students.length > 1
@@ -1303,7 +1415,7 @@ class CanvasGradesParentCard extends HTMLElement {
                           .join("")}
                       </div>`
                     : "";
-                  const frac = item.points_possible != null ? `${fmtPts(item.score)} / ${fmtPts(item.points_possible)} pts` : `${fmtPts(item.score)} pts`;
+                  const shown = gradedScoreText(item);
                   return `
                     <div class="cgp-graded-row${low ? " is-low" : ""}" style="--row-color:${item._color}">
                       <div class="cgp-graded-top">
@@ -1315,11 +1427,11 @@ class CanvasGradesParentCard extends HTMLElement {
                             ${low ? '<span class="cgp-low-badge">Low score</span>' : ""}
                             ${commentToggle}
                           </div>
-                          <div class="cgp-graded-name">${esc(item.assignment_name)}</div>
+                          <div class="cgp-graded-name">${esc(assignmentTitle(item))}</div>
                         </div>
                         <div class="cgp-score-col">
-                          <span class="cgp-score-pct${low ? " is-low" : ""}">${item.percent != null ? fmtScore(item.percent) + "%" : esc(item.grade || fmtPts(item.score))}</span>
-                          <span class="cgp-score-frac">${frac}</span>
+                          <span class="cgp-score-pct${low ? " is-low" : ""}">${esc(shown.main)}</span>
+                          <span class="cgp-score-frac">${esc(shown.sub)}</span>
                         </div>
                       </div>
                       ${commentHtml}
@@ -1334,7 +1446,7 @@ class CanvasGradesParentCard extends HTMLElement {
       ? `<section class="cgp-panel" data-section="missing">
           <div class="cgp-panel-head">
             <h3 class="cgp-panel-title">Missing Work</h3>
-            <span class="cgp-panel-sub">${sMissing.length ? `${sMissing.length} item${sMissing.length === 1 ? "" : "s"} · ${missingPts} pts at stake` : "All caught up"}</span>
+            <span class="cgp-panel-sub">${sMissing.length ? `${sMissing.length} item${sMissing.length === 1 ? "" : "s"} · ${missingPts > 0 ? `${fmtPts(missingPts)} pts at stake` : "no points at stake"}` : "All caught up"}</span>
           </div>
           ${sMissing.length
             ? `<div class="cgp-list">${sMissing
@@ -1345,10 +1457,10 @@ class CanvasGradesParentCard extends HTMLElement {
                         <span class="cgp-dot" style="background:${m._color}"></span>
                         <span>${esc(m.course_name)}</span>
                       </div>
-                      <div class="cgp-item-name">${esc(m.assignment_name)}</div>
+                      <div class="cgp-item-name">${esc(assignmentTitle(m))}</div>
                     </div>
                     <div class="cgp-item-right">
-                      <span class="cgp-pts-badge">${fmtPts(m.points_possible)} pts</span>
+                      <span class="cgp-pts-badge">${esc(missingPointsLabel(m))}</span>
                       ${m.days_late > 0 ? `<span class="cgp-late-badge">${m.days_late}d late</span>` : '<span class="cgp-late-badge">Missing</span>'}
                     </div>
                   </div>`)
@@ -1361,10 +1473,10 @@ class CanvasGradesParentCard extends HTMLElement {
       ? `<section class="cgp-panel" data-section="upcoming">
           <div class="cgp-panel-head">
             <h3 class="cgp-panel-title">Big Ones Coming Up</h3>
-            <span class="cgp-panel-sub">Next 2 weeks · highest points</span>
+            <span class="cgp-panel-sub">Next ${bigDays} days · ${bigMin > 0 ? `${fmtPts(bigMin)}+ pts or tests &amp; projects` : "highest points"}</span>
           </div>
-          ${sUpcoming.length
-            ? `<div class="cgp-list">${sUpcoming
+          ${sBig.length
+            ? `<div class="cgp-list">${sBig
                 .slice(0, 6)
                 .map((u) => `
                   <div class="cgp-item-row" style="--row-color:${u._color}">
@@ -1374,15 +1486,19 @@ class CanvasGradesParentCard extends HTMLElement {
                         <span>${esc(u.course_name)}</span>
                         ${u.is_major && u.major_tag ? `<span class="cgp-major-badge">${esc(u.major_tag)}</span>` : ""}
                       </div>
-                      <div class="cgp-item-name">${esc(u.assignment_name)}</div>
+                      <div class="cgp-item-name">${esc(assignmentTitle(u))}</div>
                     </div>
                     <div class="cgp-item-right">
-                      <span class="cgp-pts-badge">${fmtPts(u.points_possible)} pts</span>
+                      <span class="cgp-pts-badge">${Number(u.points_possible) > 0 ? `${fmtPts(u.points_possible)} pts` : "No points"}</span>
                       <span class="cgp-due-pill">${esc(formatDueShort(u.due_at, now))}</span>
                     </div>
                   </div>`)
                 .join("")}</div>`
-            : '<div class="cgp-empty-box">No major assignments due in the next two weeks.</div>'}
+            : `<div class="cgp-empty-box">${
+                bigPool.length
+                  ? `Nothing worth ${fmtPts(bigMin)}+ pts in the next ${bigDays} days.`
+                  : `Nothing big in the next ${bigDays} days.`
+              }</div>`}
         </section>`
       : "";
 
@@ -1488,6 +1604,14 @@ class CanvasGradesParentEditor extends HTMLElement {
           <input data-key="low_score_threshold" type="number" min="40" max="95" value="${esc(c.low_score_threshold ?? 70)}">
           <span class="hint">Also flags scores 15 or more points below that class's current average.</span>
         </label>
+        <label class="field">Look ahead for big assignments
+          <input data-key="big_lookahead_days" type="number" min="7" max="60" step="1" value="${esc(bigLookaheadDays(c))}">
+          <span class="hint">Days ahead to check for big assignments (7 to 60). Default 14.</span>
+        </label>
+        <label class="field">Count as big when worth at least
+          <input data-key="big_min_points" type="number" min="0" step="1" value="${esc(bigMinPoints(c))}">
+          <span class="hint">Points. Leave 0 to show the highest-point assignments. Tests, quizzes, exams, and projects always count.</span>
+        </label>
         <label class="field">Student shown first
           <input data-key="default_student" type="text" value="${esc(c.default_student ?? "")}" placeholder="First student">
           <span class="hint">Leave blank to start with the first student.</span>
@@ -1506,6 +1630,8 @@ class CanvasGradesParentEditor extends HTMLElement {
     else if (input.type === "number") {
       value = Number(input.value);
       if (!Number.isFinite(value)) return;
+      if (key === "big_lookahead_days") value = clampNumber(value, 14, 7, 60);
+      if (key === "big_min_points") value = Math.max(0, value);
     } else {
       value = input.value;
     }

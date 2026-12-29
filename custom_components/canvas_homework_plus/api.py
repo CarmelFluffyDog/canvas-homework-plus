@@ -6,7 +6,7 @@ GET /api/v1/users/self/observees
 GET /api/v1/users/:user_id/courses?include[]=total_scores
 GET /api/v1/users/:user_id/enrollments?type[]=StudentEnrollment&state[]=active
 GET /api/v1/courses/:course_id/assignments
-GET /api/v1/courses/:course_id/students/submissions?include[]=submission_comments
+GET /api/v1/courses/:course_id/students/submissions?include[]=submission_comments&include[]=assignment
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qsl, urlparse
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -155,13 +155,16 @@ class CanvasApi:
             f"/api/v1/courses/{course_id}/students/submissions",
             {
                 "student_ids[]": str(student_id),
-                "include[]": "submission_comments",
+                # "assignment" embeds each submission's assignment (name, points,
+                # due date, link), so graded or missing work outside the homework
+                # window still has its title and points.
+                "include[]": ["submission_comments", "assignment"],
                 "per_page": "50",
             },
         )
         return [row for row in rows if isinstance(row, dict)]
 
-    async def _pages(self, path: str, params: dict[str, str] | None = None) -> list[Any]:
+    async def _pages(self, path: str, params: Any = None) -> list[Any]:
         collected: list[Any] = []
         next_path: str | None = path
         next_params = params
@@ -177,7 +180,13 @@ class CanvasApi:
             if next_url:
                 parsed = urlparse(next_url)
                 next_path = parsed.path
-                next_params = {key: values[-1] for key, values in parse_qs(parsed.query).items()}
+                # Keep repeated keys such as include[]=a&include[]=b on later pages.
+                pairs = parse_qsl(parsed.query, keep_blank_values=True)
+                keys = [key for key, _value in pairs]
+                if len(keys) != len(set(keys)):
+                    next_params = pairs
+                else:
+                    next_params = dict(pairs)
         return collected
 
     async def _json(self, path: str, params: dict[str, str] | None = None, include_link: bool = False):

@@ -8,7 +8,20 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.1";
+const CARD_VERSION = "1.1.2";
+
+/** True when Home Assistant renders this card as a preview in the card picker or editor. */
+function isPickerPreview(el) {
+  if (el.preview === true) return true;
+  let node = el;
+  for (let depth = 0; node && depth < 40; depth += 1) {
+    const tag = String(node.localName || "").toLowerCase();
+    if (tag === "hui-card-picker" || tag === "hui-card-preview" || tag === "hui-dialog-edit-card") return true;
+    if (node.classList && node.classList.contains("preview") && tag.startsWith("hui-")) return true;
+    node = node.parentNode || node.host || null;
+  }
+  return false;
+}
 const OVERDUE_DUE_DATE = "due_date";
 const OVERDUE_MISSING = "missing";
 const OVERDUE_HIDDEN = "hidden";
@@ -1036,6 +1049,29 @@ function cardStyles(layout) {
       text-rendering: optimizeLegibility;
     }
     :host { height: var(--chw-host-height, auto); }
+    /* Card picker / editor preview: cap the tall kiosk layouts and fade out at the bottom. */
+    :host([data-picker-preview]) {
+      display: block;
+      max-height: 460px;
+      overflow: hidden;
+      position: relative;
+      border-radius: var(--ha-card-border-radius, 12px);
+    }
+    :host([data-picker-preview]) ha-card {
+      height: auto;
+      max-height: 460px;
+      overflow: hidden;
+    }
+    :host([data-picker-preview])::after {
+      content: "";
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 90px;
+      pointer-events: none;
+      background: linear-gradient(to bottom, transparent, var(--chw-bg, #ffffff));
+    }
     ha-card { display: block; height: var(--chw-host-height, auto); }
     ha-card, .chw-shell {
       background: var(--chw-bg);
@@ -1883,6 +1919,8 @@ class CanvasHomeworkCard extends HTMLElement {
   }
 
   connectedCallback() {
+    // HA may flag preview cards after they are attached; re-check once connected.
+    this.toggleAttribute("data-picker-preview", isPickerPreview(this));
     window.addEventListener("keydown", this._onWindowKey);
     window.addEventListener("resize", this._onResize);
   }
@@ -2505,6 +2543,7 @@ class CanvasHomeworkCard extends HTMLElement {
 
   _render() {
     if (!this._config || !this.shadowRoot) return;
+    this.toggleAttribute("data-picker-preview", isPickerPreview(this));
     if (!this._hass) {
       this.shadowRoot.innerHTML = `<style>${cardStyles(this._layout)}</style><div class="chw-shell"><p class="chw-empty">Waiting for Home Assistant…</p></div>`;
       return;
@@ -2823,6 +2862,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.1";
+import "./canvas-grades-parent-card.js?v=1.1.2";
 
 export { CARD_VERSION };

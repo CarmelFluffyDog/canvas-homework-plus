@@ -124,6 +124,14 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     # returns a sibling's submission for a shared course.
                     item["student_id"] = str(owner) if owner not in (None, "") and str(owner) in tracked else student_id
                     item["course_id"] = item.get("course_id") or course_id
+                    embedded = item.get("assignment")
+                    if isinstance(embedded, dict):
+                        # Keep only the metadata the parent card needs; assignment
+                        # descriptions would bloat the stored submissions.
+                        item["assignment"] = {
+                            key: embedded.get(key)
+                            for key in ("id", "name", "points_possible", "due_at", "html_url", "course_id", "grading_type")
+                        }
                     submissions.append(item)
 
         options = dict(self.entry.options)

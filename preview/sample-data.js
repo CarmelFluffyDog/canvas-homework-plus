@@ -310,7 +310,7 @@ function buildParentGradesData(students, courses, maxCoursesPerStudent) {
 
   const missingWork = [
     { student_id: "101", course_id: "202", course_name: "English 10", color: "#E69F00", assignment_id: "1005", assignment_name: "Personal narrative draft", due_at: due(-1, 23, 59), days_late: 1, points_possible: 50 },
-    { student_id: "101", course_id: "204", course_name: "World History", color: "#CC79A7", assignment_id: "1009", assignment_name: "Chapter 7 reading reflection", due_at: due(-4, 15, 0), days_late: 4, points_possible: 25 },
+    { student_id: "101", course_id: "204", course_name: "World History", color: "#CC79A7", assignment_id: "1009", assignment_name: "Chapter 7 reading reflection", due_at: due(-4, 15, 0), days_late: 4, points_possible: 25, score: 0 },
     { student_id: "102", course_id: "301", course_name: "Geometry", color: "#0072B2", assignment_id: "2002", assignment_name: "Parallel lines packet", due_at: due(-3, 15, 0), days_late: 3, points_possible: 40 },
     { student_id: "102", course_id: "304", course_name: "Civics", color: "#CC79A7", assignment_id: "2008", assignment_name: "Bill of Rights summary", due_at: due(-2, 15, 0), days_late: 2, points_possible: 20 },
   ].filter((m) => studentIds.has(m.student_id));
