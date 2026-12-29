@@ -463,6 +463,120 @@ async function main() {
       console.log("checked editor Group list by: " + JSON.stringify(editor));
     }
 
+
+    // 1.1.0: Parent grades card checks + screenshots.
+    {
+      const base = "http://127.0.0.1:" + PAGE_PORT + "/preview/index.html";
+      const captureFull = async (file, captureBeyond = true) => {
+        const metrics = await evaluate(cdp, "({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight })");
+        const image = await cdp.send("Page.captureScreenshot", {
+          format: "png",
+          fromSurface: true,
+          captureBeyondViewport: captureBeyond,
+          ...(captureBeyond ? { clip: { x: 0, y: 0, width: Math.max(metrics.w, 1), height: Math.max(metrics.h, 1), scale: 1 } } : {}),
+        });
+        const dest = path.join(ARTIFACTS, file);
+        await writeFile(dest, Buffer.from(image.data, "base64"));
+        console.log("saved " + dest);
+      };
+
+      const inspectParent = `(() => {
+        const card = document.querySelector("canvas-grades-parent");
+        if (!card || !card.shadowRoot) return { missing: true };
+        const sr = card.shadowRoot;
+        const ha = sr.querySelector("ha-card");
+        const sections = [...sr.querySelectorAll("[data-section]")].map((el) => el.getAttribute("data-section"));
+        const chips = [...sr.querySelectorAll(".cgp-chip")].map((el) => ({ text: el.textContent.trim(), active: el.classList.contains("is-active") }));
+        const radarSvg = sr.querySelector(".cgp-radar-svg");
+        const fallbackBars = sr.querySelector('[data-radar-fallback="bars"]');
+        const tiles = sr.querySelectorAll(".cgp-tile").length;
+        const recent = sr.querySelectorAll(".cgp-graded-row").length;
+        const lowCount = sr.querySelectorAll(".cgp-graded-row.is-low").length;
+        const overflow = document.documentElement.scrollWidth - window.innerWidth;
+        const haOverflow = ha ? ha.scrollWidth - ha.clientWidth : 0;
+        const picker = window.__PREVIEW_PICKER || [];
+        return { sections, chips, hasRadar: !!radarSvg, hasFallback: !!fallbackBars, tiles, recent, lowCount, overflow, haOverflow, picker };
+      })()`;
+
+      // 1. Landscape 3 students (1920x1080)
+      await open(cdp, `${base}?card=parent&students=3&theme=light&shot=1`, 1920, 1080);
+      const land = await evaluate(cdp, inspectParent);
+      if (land.missing || !land.hasRadar || land.sections.length !== 5 || land.chips.length !== 3 || land.overflow > 2 || land.haOverflow > 2) {
+        throw new Error("parent landscape failed: " + JSON.stringify(land));
+      }
+      if (!land.picker.includes("canvas-grades-parent")) {
+        throw new Error("canvas-grades-parent not in window.customCards: " + JSON.stringify(land.picker));
+      }
+      console.log("checked parent landscape 3 students:", JSON.stringify({ sections: land.sections, tiles: land.tiles, recent: land.recent, lowCount: land.lowCount }));
+      await captureFull("parent_landscape_3_students_1920x1080.png", false);
+
+      // 2. Portrait 3 students (1080x1920)
+      await open(cdp, `${base}?card=parent&students=3&theme=light&shot=1`, 1080, 1920);
+      const port = await evaluate(cdp, inspectParent);
+      if (!port.hasRadar || port.overflow > 2 || port.haOverflow > 2) {
+        throw new Error("parent portrait failed: " + JSON.stringify(port));
+      }
+      console.log("checked parent portrait 3 students: overflow=" + port.overflow);
+      await captureFull("parent_portrait_3_students_1080x1920.png", true);
+
+      // 3. Phone (400 wide)
+      await open(cdp, `${base}?card=parent&students=3&theme=light&shot=1`, 400, 900);
+      const phone = await evaluate(cdp, inspectParent);
+      if (!phone.hasRadar || phone.overflow > 2 || phone.haOverflow > 2) {
+        throw new Error("parent phone failed: " + JSON.stringify(phone));
+      }
+      console.log("checked parent phone 400px: overflow=" + phone.overflow);
+      await captureFull("parent_phone_400.png", true);
+
+      // 4. Dark theme (1920x1080)
+      await open(cdp, `${base}?card=parent&students=3&theme=dark&shot=1&select=2`, 1920, 1080);
+      const dark = await evaluate(cdp, inspectParent);
+      if (!dark.hasRadar || !dark.chips[1]?.active) {
+        throw new Error("parent dark/select=2 failed: " + JSON.stringify(dark));
+      }
+      console.log("checked parent dark theme + student switcher (Jordan active)");
+      await captureFull("parent_dark_landscape_1920x1080.png", false);
+
+      // 5. <3 classes fallback (horizontal bar chart, single student hides chips)
+      await open(cdp, `${base}?card=parent&students=1&classes=2&theme=light&shot=1`, 1280, 900);
+      const few = await evaluate(cdp, inspectParent);
+      if (few.hasRadar || !few.hasFallback || few.chips.length !== 0) {
+        throw new Error("parent <3 classes fallback failed: " + JSON.stringify(few));
+      }
+      console.log("checked parent <3 classes fallback + 1-student hidden chips");
+      await captureFull("parent_few_classes_fallback.png", true);
+
+      // 6. Card editor
+      await open(cdp, `${base}?card=parent&students=3&editor=1&shot=1`, 640, 720);
+      const edCheck = await evaluate(cdp, `(() => {
+        const ed = document.querySelector("canvas-grades-parent-editor");
+        if (!ed || !ed.shadowRoot) return null;
+        return {
+          title: ed.shadowRoot.querySelector('input[data-key="title"]')?.value,
+          checks: ed.shadowRoot.querySelectorAll('input[type="checkbox"]').length,
+          threshold: ed.shadowRoot.querySelector('input[data-key="low_score_threshold"]')?.value,
+        };
+      })()`);
+      if (!edCheck || edCheck.checks !== 5 || edCheck.threshold !== "70") {
+        throw new Error("parent editor failed: " + JSON.stringify(edCheck));
+      }
+      console.log("checked parent editor:", JSON.stringify(edCheck));
+      await captureFull("parent_editor.png", true);
+
+      // 7. Expanded teacher comment
+      await open(cdp, `${base}?card=parent&students=3&expand_comment=1&theme=light&shot=1`, 1440, 1080);
+      const expCheck = await evaluate(cdp, `(() => {
+        const card = document.querySelector("canvas-grades-parent");
+        const body = card.shadowRoot.querySelector(".cgp-comment-body:not([hidden])");
+        return { open: !!body, text: body?.textContent.trim().slice(0, 80) };
+      })()`);
+      if (!expCheck.open) {
+        throw new Error("parent expanded comment failed: " + JSON.stringify(expCheck));
+      }
+      console.log("checked parent expanded teacher comment:", expCheck.text);
+      await captureFull("parent_expanded_comment.png", true);
+    }
+
     for (const shot of CONFIG_SHOTS) {
       await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
       const step = await evaluate(cdp, "window.__PREVIEW_STEP");

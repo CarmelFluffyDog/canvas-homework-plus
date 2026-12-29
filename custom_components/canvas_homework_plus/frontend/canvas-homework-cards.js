@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.0.7";
+const CARD_VERSION = "1.1.0";
 const OVERDUE_DUE_DATE = "due_date";
 const OVERDUE_MISSING = "missing";
 const OVERDUE_HIDDEN = "hidden";
@@ -2822,5 +2822,7 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 });
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
+
+import "./canvas-grades-parent-card.js?v=1.1.0";
 
 export { CARD_VERSION };

@@ -157,6 +157,27 @@ Row colors:
 
 Click a row to expand the description snippet, points, due time, submission status, and Canvas link.
 
+## Parent Grades Card
+
+The **Canvas Grades (Parent)** card (`custom:canvas-grades-parent`) is designed for parents who want insight into grades, trends, and missing work without putting grade pressure on the kids' homework kiosk.
+
+It includes:
+
+- **Student switcher chips** (automatically hidden when tracking one student)
+- **Grade radar chart** showing current percentages across classes (falls back to a horizontal bar chart when fewer than 3 classes have grades)
+- **Class grade tiles** with letter grade, percentage, 7-day trend delta, and a sparkline built from daily snapshots (up to 120 days stored locally in Home Assistant)
+- **Recently graded feed** (newest first) with expandable teacher comments and automatic low-score flags (below your threshold, default 70%, or 15+ points below that class's current average)
+- **Missing work** sorted by points at stake, showing how many days late each item is
+- **Big ones coming up** highlighting the highest-point assignments, tests, quizzes, exams, and projects due in the next two weeks
+
+### Keeping it parent-only
+
+Put `custom:canvas-grades-parent` on a dedicated Home Assistant dashboard rather than the kids' kiosk dashboard:
+
+1. Go to **Settings → Dashboards → Add Dashboard** (for example, *Grades — Parents*).
+2. Under the dashboard settings, turn on **Admin only** (or turn off **Show in sidebar** and edit each view's **Visibility** tab so only parent user accounts can see it).
+3. Keep the kids' tablet/kiosk signed in with a non-admin kiosk user so it only shows the homework cards.
+
 ## Sensors
 
 | Sensor | Description |
@@ -166,6 +187,10 @@ Click a row to expand the description snippet, points, due time, submission stat
 | `sensor.canvas_assignments` | Homework kept by the current options, including `overdue_mode`. |
 | `sensor.canvas_submissions` | Submitted work and grades |
 | `sensor.canvas_homework_events` | Per-student assignment tracking |
+| `sensor.canvas_grades` | Combined parent grades snapshot (course grades, trends, recently graded, missing work, upcoming big items) |
+| `sensor.canvas_grade_<student>_<course>` | Per-student, per-course current percentage (`%`) with letter grade and 7-day / 30-day trend attributes |
+| `sensor.canvas_grade_summary_<student>` | Per-student overall average (`%`), missing count, missing points, and recently graded count |
+| `sensor.canvas_grade_events` | Tracks posted grades and course grade changes |
 
 ## Automations
 
@@ -173,6 +198,9 @@ The integration fires two events:
 
 - **`canvas_homework_plus_new`** — new assignment detected
 - **`canvas_homework_plus_done`** — assignment submitted
+- **`canvas_homework_plus_graded`** — new graded submission posted (fires once per student/assignment)
+- **`canvas_homework_plus_grade_changed`** — a student's course grade moved by 0.1% or more
+- **`canvas_homework_plus_weekly_summary`** — fired when `canvas_homework_plus.weekly_summary` runs (optional)
 
 ### Example: Notify on new homework
 
@@ -189,6 +217,48 @@ action:
         {{ trigger.event.data.assignment_name }}
         in {{ trigger.event.data.course_name }}
         — due {{ trigger.event.data.due_at }}
+```
+
+
+### Example: Sunday 7 PM weekly parent summary
+
+The `canvas_homework_plus.weekly_summary` service returns a plain-text summary per student (grade changes this week, missing work, and big assignments due next week). Nothing is sent automatically until you add an automation like this:
+
+```yaml
+alias: Canvas Weekly Parent Summary
+trigger:
+  - platform: time
+    at: "19:00:00"
+condition:
+  - condition: time
+    weekday:
+      - sun
+action:
+  - action: canvas_homework_plus.weekly_summary
+    data:
+      fire_event: false
+    response_variable: weekly
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "Weekly Canvas Grade Summary"
+      message: "{{ weekly.summary_text }}"
+```
+
+### Example: Alert when a course grade drops below 80%
+
+```yaml
+alias: Course Grade Below 80%
+trigger:
+  - platform: numeric_state
+    entity_id: sensor.canvas_grade_maya_algebra_ii
+    below: 80
+action:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: "Grade Check: {{ state_attr(trigger.entity_id, 'student_name') }}"
+      message: >
+        {{ state_attr(trigger.entity_id, 'course_name') }} is now
+        {{ states(trigger.entity_id) }}% ({{ state_attr(trigger.entity_id, 'letter_grade') }}).
 ```
 
 ### Event data
@@ -209,6 +279,7 @@ Then open:
 
 - Landscape: `http://127.0.0.1:8765/preview/index.html?card=landscape&students=3`
 - Portrait: `http://127.0.0.1:8765/preview/index.html?card=portrait&students=3`
+- Parent grades: `http://127.0.0.1:8765/preview/index.html?card=parent&students=3`
 - Overdue hidden: add `&overdue=hidden`
 - Show every past-due item: add `&overdue=due_date`
 - Options form: `http://127.0.0.1:8765/preview/config-flow.html?step=options`

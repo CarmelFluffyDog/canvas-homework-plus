@@ -116,7 +116,215 @@ function courseById(courseId) {
   return COURSES.find((course) => course.id === courseId);
 }
 
-export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead = 30, shared = true, legacy = false } = {}) {
+
+function buildGradeHistory(endScore, drift, seed, days = 60) {
+  const pts = [];
+  const base = new Date(PREVIEW_NOW);
+  for (let i = days - 1; i >= 0; i -= 1) {
+    const d = new Date(base);
+    d.setDate(d.getDate() - i);
+    const pad = (v) => String(v).padStart(2, "0");
+    const dateStr = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+    const progress = (days - 1 - i) / Math.max(1, days - 1);
+    const wave = Math.sin((i + seed * 3) * 0.42) * 1.4 + Math.cos((i + seed) * 0.19) * 0.8;
+    const raw = i === 0 ? endScore : endScore - drift * (1 - progress) + wave * (1 - progress * 0.5);
+    const clamped = Math.round(Math.max(52, Math.min(100, raw)) * 10) / 10;
+    pts.push({ date: dateStr, score: clamped });
+  }
+  return pts;
+}
+
+function letterFor(score) {
+  if (score == null) return null;
+  if (score >= 93) return "A";
+  if (score >= 90) return "A-";
+  if (score >= 87) return "B+";
+  if (score >= 83) return "B";
+  if (score >= 80) return "B-";
+  if (score >= 77) return "C+";
+  if (score >= 73) return "C";
+  if (score >= 70) return "C-";
+  if (score >= 60) return "D";
+  return "F";
+}
+
+function buildParentGradesData(students, courses, maxCoursesPerStudent) {
+  const GRADE_SEEDS = {
+    201: { score: 88.4, drift: -2.8, trend7: -2.4, color: "#0072B2" },
+    202: { score: 93.2, drift: 2.6, trend7: 1.4, color: "#E69F00" },
+    203: { score: 91.5, drift: 3.1, trend7: 2.1, color: "#009E73" },
+    204: { score: 84.0, drift: -1.9, trend7: -0.9, color: "#CC79A7" },
+    205: { score: 95.8, drift: 1.5, trend7: 0.6, color: "#D55E00" },
+    206: { score: null, drift: 0, trend7: null, color: "#56B4E9" }, // No grade yet
+    301: { score: 78.5, drift: -4.2, trend7: -3.1, color: "#0072B2" },
+    302: { score: 86.2, drift: 1.8, trend7: 1.2, color: "#E69F00" },
+    303: { score: 89.0, drift: 2.4, trend7: 0.8, color: "#009E73" },
+    304: { score: 82.4, drift: -1.1, trend7: 0.0, color: "#CC79A7" },
+    305: { score: 96.5, drift: 1.0, trend7: 0.4, color: "#D55E00" },
+    401: { score: 94.6, drift: 2.0, trend7: 1.1, color: "#0072B2" },
+    402: { score: 91.8, drift: -0.8, trend7: -0.4, color: "#E69F00" },
+    403: { score: 87.3, drift: -3.5, trend7: -1.8, color: "#009E73" },
+    404: { score: 92.0, drift: 1.7, trend7: 0.9, color: "#CC79A7" },
+    405: { score: 89.4, drift: 1.2, trend7: 0.5, color: "#D55E00" },
+    406: { score: 97.2, drift: 2.8, trend7: 1.5, color: "#56B4E9" },
+    501: { score: 94.0, drift: 1.4, trend7: 0.8, color: "#7B68EE" },
+  };
+
+  const studentIds = new Set(students.map((s) => String(s.id)));
+  const courseGrades = [];
+  const countPerStudent = {};
+  courses.forEach((course, idx) => {
+    const owners = Array.isArray(course.student_ids) && course.student_ids.length
+      ? course.student_ids.map(String)
+      : [String(course.student_id)];
+    owners.forEach((sid) => {
+      if (!studentIds.has(sid)) return;
+      countPerStudent[sid] = (countPerStudent[sid] || 0) + 1;
+      if (maxCoursesPerStudent && countPerStudent[sid] > maxCoursesPerStudent) return;
+      const seed = GRADE_SEEDS[course.id] || { score: 88.0, drift: 1.0, trend7: 0.5, color: "#0072B2" };
+      const score = seed.score == null ? null : (course.id === 501 && sid === "102" ? 83.5 : seed.score);
+      const history = score == null ? [] : buildGradeHistory(score, seed.drift, idx + Number(sid), 60);
+      const letter = letterFor(score);
+      const studentObj = students.find((s) => String(s.id) === sid);
+      courseGrades.push({
+        student_id: sid,
+        student_name: studentObj?.short_name || studentObj?.name || sid,
+        course_id: String(course.id),
+        course_name: course.name,
+        color: seed.color,
+        current_score: score,
+        current_grade: letter,
+        has_grade: score != null,
+        grade_display: score != null ? `${letter} (${score.toFixed(1)}%)` : "No grade yet",
+        trend_7d: score == null ? null : seed.trend7,
+        trend_30d: score == null ? null : Math.round(seed.drift * 10) / 10,
+        history,
+      });
+    });
+  });
+
+  const recentlyGraded = [
+    // Maya (101)
+    {
+      student_id: "101", course_id: "201", course_name: "Algebra II", color: "#0072B2",
+      assignment_id: "9001", assignment_name: "Chapter 4 Factoring Quiz",
+      score: 33, points_possible: 50, percent: 66.0, grade: "D",
+      graded_at: due(0, 7, 15), course_average: 88.4,
+      comments: [
+        { id: "c1", author: "Ms. Morales", comment: "Strong setup on the first half, but sign errors on the last three quadratics cost points. Retake review is Thursday after school.", created_at: due(0, 7, 16) },
+      ],
+    },
+    {
+      student_id: "101", course_id: "203", course_name: "Biology", color: "#009E73",
+      assignment_id: "9002", assignment_name: "Mitosis Microscope Lab",
+      score: 48, points_possible: 50, percent: 96.0, grade: "A",
+      graded_at: due(-1, 16, 20), course_average: 91.5,
+      comments: [
+        { id: "c2", author: "Mr. Alvarez", comment: "Clear diagrams and well-supported conclusion.", created_at: due(-1, 16, 22) },
+      ],
+    },
+    {
+      student_id: "101", course_id: "202", course_name: "English 10", color: "#E69F00",
+      assignment_id: "9003", assignment_name: "Argument Essay Outline",
+      score: 28, points_possible: 30, percent: 93.3, grade: "A",
+      graded_at: due(-2, 14, 10), course_average: 93.2,
+      comments: [],
+    },
+    {
+      student_id: "101", course_id: "204", course_name: "World History", color: "#CC79A7",
+      assignment_id: "9004", assignment_name: "Trade Routes Document Analysis",
+      score: 27, points_possible: 40, percent: 67.5, grade: "D+",
+      graded_at: due(-3, 15, 45), course_average: 84.0,
+      comments: [
+        { id: "c3", author: "Mr. Kim", comment: "Needs direct quotes from at least two primary sources to earn full credit.", created_at: due(-3, 15, 48) },
+      ],
+    },
+    {
+      student_id: "101", course_id: "205", course_name: "Spanish II", color: "#D55E00",
+      assignment_id: "9005", assignment_name: "Preterite Speaking Check",
+      score: 20, points_possible: 20, percent: 100.0, grade: "A",
+      graded_at: due(-4, 11, 0), course_average: 95.8,
+      comments: [],
+    },
+    // Jordan (102)
+    {
+      student_id: "102", course_id: "301", course_name: "Geometry", color: "#0072B2",
+      assignment_id: "9101", assignment_name: "Triangle Proofs Quiz",
+      score: 29, points_possible: 45, percent: 64.4, grade: "D",
+      graded_at: due(0, 8, 0), course_average: 78.5,
+      comments: [
+        { id: "c4", author: "Ms. Patel", comment: "Review SAS vs ASA postulates before Friday's unit test.", created_at: due(0, 8, 5) },
+      ],
+    },
+    {
+      student_id: "102", course_id: "303", course_name: "Earth Science", color: "#009E73",
+      assignment_id: "9102", assignment_name: "Plate Tectonics Model",
+      score: 36, points_possible: 40, percent: 90.0, grade: "A-",
+      graded_at: due(-2, 11, 30), course_average: 89.0,
+      comments: [],
+    },
+    // Samira (103)
+    {
+      student_id: "103", course_id: "403", course_name: "Chemistry", color: "#009E73",
+      assignment_id: "9201", assignment_name: "Stoichiometry Practice Quiz",
+      score: 36, points_possible: 50, percent: 72.0, grade: "C-",
+      graded_at: due(-1, 14, 0), course_average: 87.3,
+      comments: [
+        { id: "c5", author: "Dr. Osei", comment: "Watch limiting-reactant unit conversions.", created_at: due(-1, 14, 1) },
+      ],
+    },
+    {
+      student_id: "103", course_id: "406", course_name: "Computer Science", color: "#56B4E9",
+      assignment_id: "9202", assignment_name: "Recursion Lab",
+      score: 50, points_possible: 50, percent: 100.0, grade: "A",
+      graded_at: due(-2, 10, 15), course_average: 97.2,
+      comments: [],
+    },
+  ].filter((r) => studentIds.has(r.student_id));
+
+  const missingWork = [
+    { student_id: "101", course_id: "202", course_name: "English 10", color: "#E69F00", assignment_id: "1005", assignment_name: "Personal narrative draft", due_at: due(-1, 23, 59), days_late: 1, points_possible: 50 },
+    { student_id: "101", course_id: "204", course_name: "World History", color: "#CC79A7", assignment_id: "1009", assignment_name: "Chapter 7 reading reflection", due_at: due(-4, 15, 0), days_late: 4, points_possible: 25 },
+    { student_id: "102", course_id: "301", course_name: "Geometry", color: "#0072B2", assignment_id: "2002", assignment_name: "Parallel lines packet", due_at: due(-3, 15, 0), days_late: 3, points_possible: 40 },
+    { student_id: "102", course_id: "304", course_name: "Civics", color: "#CC79A7", assignment_id: "2008", assignment_name: "Bill of Rights summary", due_at: due(-2, 15, 0), days_late: 2, points_possible: 20 },
+  ].filter((m) => studentIds.has(m.student_id));
+
+  const upcomingBig = [
+    { student_id: "101", course_id: "201", course_name: "Algebra II", color: "#0072B2", assignment_id: "9501", assignment_name: "Unit 5 Quadratics Exam", due_at: due(6, 15, 0), points_possible: 100, is_major: true, major_tag: "Exam" },
+    { student_id: "101", course_id: "203", course_name: "Biology", color: "#009E73", assignment_id: "9502", assignment_name: "Genetics Research Project", due_at: due(10, 15, 0), points_possible: 80, is_major: true, major_tag: "Project" },
+    { student_id: "101", course_id: "204", course_name: "World History", color: "#CC79A7", assignment_id: "9503", assignment_name: "Silk Road Unit Test", due_at: due(8, 14, 0), points_possible: 75, is_major: true, major_tag: "Test" },
+    { student_id: "101", course_id: "202", course_name: "English 10", color: "#E69F00", assignment_id: "9504", assignment_name: "Poetry Comparative Essay", due_at: due(12, 23, 59), points_possible: 60, is_major: false, major_tag: null },
+    { student_id: "102", course_id: "301", course_name: "Geometry", color: "#0072B2", assignment_id: "9601", assignment_name: "Congruence Unit Test", due_at: due(5, 14, 0), points_possible: 100, is_major: true, major_tag: "Test" },
+    { student_id: "102", course_id: "303", course_name: "Earth Science", color: "#009E73", assignment_id: "9602", assignment_name: "Volcanoes Group Project", due_at: due(9, 15, 0), points_possible: 60, is_major: true, major_tag: "Project" },
+    { student_id: "103", course_id: "401", course_name: "Precalculus", color: "#0072B2", assignment_id: "9701", assignment_name: "Trigonometry Midterm Exam", due_at: due(7, 10, 0), points_possible: 120, is_major: true, major_tag: "Exam" },
+    { student_id: "103", course_id: "403", course_name: "Chemistry", color: "#009E73", assignment_id: "9702", assignment_name: "Reaction Rates Lab Quiz", due_at: due(4, 13, 0), points_possible: 50, is_major: true, major_tag: "Quiz" },
+  ].filter((u) => studentIds.has(u.student_id));
+
+  const studentSummaries = students.map((s) => {
+    const sid = String(s.id);
+    const sg = courseGrades.filter((g) => g.student_id === sid && g.current_score != null);
+    const avg = sg.length ? Math.round((sg.reduce((a, b) => a + b.current_score, 0) / sg.length) * 10) / 10 : null;
+    const sm = missingWork.filter((m) => m.student_id === sid);
+    const sr = recentlyGraded.filter((r) => r.student_id === sid);
+    const su = upcomingBig.filter((u) => u.student_id === sid);
+    return {
+      student_id: sid,
+      student_name: s.short_name || s.name,
+      overall_average: avg,
+      graded_course_count: sg.length,
+      total_course_count: courseGrades.filter((g) => g.student_id === sid).length,
+      missing_count: sm.length,
+      missing_points: sm.reduce((a, b) => a + b.points_possible, 0),
+      recently_graded_count: sr.length,
+      recently_graded_7d_count: sr.length,
+      upcoming_big_count: su.length,
+    };
+  });
+
+  return { courseGrades, recentlyGraded, missingWork, upcomingBig, studentSummaries };
+}
+
+export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead = 30, legacy = false, shared = true, maxCoursesPerStudent = null } = {}) {
   const students = STUDENTS.slice(0, studentCount);
   const studentIds = new Set(students.map((student) => student.id));
   const courses = COURSES.filter((course) => studentIds.has(course.student)).map((course) => ({
@@ -221,6 +429,8 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
     });
   }
 
+  const parentGrades = buildParentGradesData(students, courses, maxCoursesPerStudent);
+
   return {
     canvasPreviewNow: PREVIEW_NOW,
     states: {
@@ -245,6 +455,17 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
       "sensor.canvas_submissions": {
         state: submissions.length,
         attributes: { submission: submissions, submission_count: submissions.length, overdue_mode: overdueMode, days_ahead: daysAhead },
+      },
+      "sensor.canvas_grades": {
+        state: parentGrades.courseGrades.length,
+        attributes: {
+          course_grades: parentGrades.courseGrades,
+          recently_graded: parentGrades.recentlyGraded,
+          missing_work: parentGrades.missingWork,
+          upcoming_big: parentGrades.upcomingBig,
+          student_summaries: parentGrades.studentSummaries,
+          school_url: "https://canvas.example.edu",
+        },
       },
     },
   };

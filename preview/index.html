@@ -67,11 +67,14 @@
       import "../custom_components/canvas_homework_plus/frontend/canvas-homework-cards.js";
 
       const params = new URLSearchParams(location.search);
-      const layout = params.get("card") === "portrait" ? "portrait" : "landscape";
+      const cardParam = params.get("card") || "landscape";
+      const isParent = cardParam === "parent";
+      const layout = cardParam === "portrait" ? "portrait" : "landscape";
       const theme = params.get("theme") === "dark" ? "dark" : "light";
       const studentCount = Math.min(3, Math.max(1, Number(params.get("students") || 3)));
       const expand = params.get("expand") === "1";
       const select = params.get("select");
+      const maxCoursesPerStudent = params.get("classes") ? Number(params.get("classes")) : null;
       const overdueMode = ["due_date", "missing", "hidden"].includes(params.get("overdue"))
         ? params.get("overdue")
         : "missing";
@@ -79,80 +82,128 @@
       try { sessionStorage.removeItem("canvas-homework-student:landscape"); } catch {}
 
       document.documentElement.dataset.theme = theme;
-      document.body.classList.toggle("kiosk", layout === "portrait" || params.get("shot") === "1");
+      document.body.classList.toggle("kiosk", !isParent && (layout === "portrait" || params.get("shot") === "1"));
       document.body.classList.toggle("shot", params.get("shot") === "1");
-      document.getElementById("note").textContent =
-        `${layout === "portrait" ? "Portrait kiosk" : "Landscape"} · ${studentCount} student${studentCount === 1 ? "" : "s"} · ${theme} theme · overdue ${overdueMode} · sample data`;
+      document.getElementById("note").textContent = isParent
+        ? `Parent grades · ${studentCount} student${studentCount === 1 ? "" : "s"} · ${theme} theme · sample data`
+        : `${layout === "portrait" ? "Portrait kiosk" : "Landscape"} · ${studentCount} student${studentCount === 1 ? "" : "s"} · ${theme} theme · overdue ${overdueMode} · sample data`;
 
-      const tag = layout === "portrait" ? "canvas-homework-portrait" : "canvas-homework-landscape";
-      const card = document.createElement(tag);
-      card.setConfig({
-        type: `custom:${tag}`,
-        title: layout === "portrait" ? "Homework this week" : "Canvas Homework",
-        overdue_cutoff_days: 5,
-        course_sort_order: "due_date",
-        group_by: params.get("group_by") === "day" ? "day" : "class",
-        fit_viewport: params.get("shot") === "1" ? true : undefined,
-        viewport_height: layout === "portrait" || params.get("shot") === "1" ? "100dvh" : undefined,
-      });
       const daysAhead = Number(params.get("days") || 30);
-      const hass = buildHass({ studentCount, overdueMode, daysAhead, legacy: params.get("legacy") === "1", shared: params.get("shared") !== "0" });
-      card.hass = hass;
-      document.getElementById("card-root").appendChild(card);
-
+      const hass = buildHass({
+        studentCount,
+        overdueMode,
+        daysAhead,
+        legacy: params.get("legacy") === "1",
+        shared: params.get("shared") !== "0",
+        maxCoursesPerStudent,
+      });
       const students = hass.states["sensor.canvas_students"].attributes.student;
-      const week = Number(params.get("week") || 0);
-      for (let i = 0; i < week; i += 1) {
-        card.shadowRoot.querySelector('.chw-week-nav [data-week-step="1"]')?.click();
-      }
 
-      if (params.get("editor") === "1") {
-        const editor = document.createElement("canvas-homework-card-editor");
-        editor.setConfig({ type: `custom:${tag}`, title: layout === "portrait" ? "Homework this week" : "Canvas Homework" });
-        editor.hass = hass;
-        card.remove();
-        const wrap = document.createElement("div");
-        wrap.className = "editor-preview";
-        wrap.innerHTML = `<h2 style="font: 600 20px Roboto, sans-serif; margin: 0 0 12px">${layout === "portrait" ? "Canvas Homework Portrait" : "Canvas Homework Landscape"}</h2>`;
-        wrap.appendChild(editor);
-        document.getElementById("card-root").appendChild(wrap);
-        document.body.classList.remove("kiosk");
-        document.body.style.maxWidth = "640px";
-        document.body.style.margin = "0 auto";
-      }
+      if (isParent) {
+        const card = document.createElement("canvas-grades-parent");
+        card.setConfig({
+          type: "custom:canvas-grades-parent",
+          title: "Canvas Grades (Parent)",
+          show_radar: true,
+          show_tiles: true,
+          show_recent: true,
+          show_missing: true,
+          show_upcoming: true,
+          low_score_threshold: 70,
+        });
+        card.hass = hass;
+        document.getElementById("card-root").appendChild(card);
 
-      if (select) {
-        const index = Math.max(1, Number(select)) - 1;
-        const chosen = students[index] || students[0];
-        card.selectStudent(chosen.id);
-      }
-
-      if (params.get("overlay") === "1") {
-        const overlayStudent = select
-          ? students[Math.max(1, Number(select)) - 1] || students[0]
-          : students[0];
-        card.openOverlay(overlayStudent.id);
-        if (params.get("day") === "today") card.selectOverlayDay("today");
-        const started = Date.now();
-        while (!card.shadowRoot.querySelector(".chw-overlay.is-open") && Date.now() - started < 1500) {
-          await new Promise((resolve) => setTimeout(resolve, 40));
+        if (params.get("editor") === "1") {
+          const editor = document.createElement("canvas-grades-parent-editor");
+          editor.setConfig({ type: "custom:canvas-grades-parent", title: "Canvas Grades (Parent)" });
+          card.remove();
+          const wrap = document.createElement("div");
+          wrap.className = "editor-preview";
+          wrap.innerHTML = '<h2 style="font: 700 20px Lexend, Roboto, sans-serif; margin: 0 0 12px">Canvas Grades (Parent) — Card Editor</h2>';
+          wrap.appendChild(editor);
+          document.getElementById("card-root").appendChild(wrap);
+          document.body.style.maxWidth = "560px";
+          document.body.style.margin = "0 auto";
+        } else {
+          if (select) {
+            const index = Math.max(1, Number(select)) - 1;
+            const chosen = students[index] || students[0];
+            card.selectStudent(chosen.id);
+          }
+          if (params.get("expand_comment") === "1") {
+            const firstBtn = card.shadowRoot.querySelector("[data-comment-toggle]");
+            if (firstBtn) card.expandComment(firstBtn.getAttribute("data-comment-toggle"));
+          }
         }
-        await new Promise((resolve) => setTimeout(resolve, 400));
-      }
+      } else {
+        const tag = layout === "portrait" ? "canvas-homework-portrait" : "canvas-homework-landscape";
+        const card = document.createElement(tag);
+        card.setConfig({
+          type: `custom:${tag}`,
+          title: layout === "portrait" ? "Homework this week" : "Canvas Homework",
+          overdue_cutoff_days: 5,
+          course_sort_order: "due_date",
+          group_by: params.get("group_by") === "day" ? "day" : "class",
+          fit_viewport: params.get("shot") === "1" ? true : undefined,
+          viewport_height: layout === "portrait" || params.get("shot") === "1" ? "100dvh" : undefined,
+        });
+        card.hass = hass;
+        document.getElementById("card-root").appendChild(card);
 
-      if (expand) {
-        const selectedId = select
-          ? String((students[Math.max(1, Number(select)) - 1] || students[0]).id)
-          : String(students[0].id);
-        const assignment = hass.states["sensor.canvas_assignments"].attributes.assignment.find(
-          (item) => String(item.student_id) === selectedId
-        );
-        if (assignment) card.expandAssignment(assignment.id);
+        const week = Number(params.get("week") || 0);
+        for (let i = 0; i < week; i += 1) {
+          card.shadowRoot.querySelector('.chw-week-nav [data-week-step="1"]')?.click();
+        }
+
+        if (params.get("editor") === "1") {
+          const editor = document.createElement("canvas-homework-card-editor");
+          editor.setConfig({ type: `custom:${tag}`, title: layout === "portrait" ? "Homework this week" : "Canvas Homework" });
+          editor.hass = hass;
+          card.remove();
+          const wrap = document.createElement("div");
+          wrap.className = "editor-preview";
+          wrap.innerHTML = `<h2 style="font: 600 20px Roboto, sans-serif; margin: 0 0 12px">${layout === "portrait" ? "Canvas Homework Portrait" : "Canvas Homework Landscape"}</h2>`;
+          wrap.appendChild(editor);
+          document.getElementById("card-root").appendChild(wrap);
+          document.body.classList.remove("kiosk");
+          document.body.style.maxWidth = "640px";
+          document.body.style.margin = "0 auto";
+        }
+
+        if (select) {
+          const index = Math.max(1, Number(select)) - 1;
+          const chosen = students[index] || students[0];
+          card.selectStudent(chosen.id);
+        }
+
+        if (params.get("overlay") === "1") {
+          const overlayStudent = select
+            ? students[Math.max(1, Number(select)) - 1] || students[0]
+            : students[0];
+          card.openOverlay(overlayStudent.id);
+          if (params.get("day") === "today") card.selectOverlayDay("today");
+          const started = Date.now();
+          while (!card.shadowRoot.querySelector(".chw-overlay.is-open") && Date.now() - started < 1500) {
+            await new Promise((resolve) => setTimeout(resolve, 40));
+          }
+          await new Promise((resolve) => setTimeout(resolve, 400));
+        }
+
+        if (expand) {
+          const selectedId = select
+            ? String((students[Math.max(1, Number(select)) - 1] || students[0]).id)
+            : String(students[0].id);
+          const assignment = hass.states["sensor.canvas_assignments"].attributes.assignment.find(
+            (item) => String(item.student_id) === selectedId
+          );
+          if (assignment) card.expandAssignment(assignment.id);
+        }
       }
 
       window.__PREVIEW_READY = true;
       window.__PREVIEW_CARD_COUNT = document.querySelectorAll(
-        "canvas-homework-landscape, canvas-homework-portrait"
+        "canvas-homework-landscape, canvas-homework-portrait, canvas-grades-parent"
       ).length;
       window.__PREVIEW_PICKER = (window.customCards || []).map((entry) => entry.type);
     </script>
