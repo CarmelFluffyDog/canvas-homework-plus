@@ -5,6 +5,7 @@
 [![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/CarmelFluffyDog/canvas-homework-plus)](https://github.com/CarmelFluffyDog/canvas-homework-plus/releases/latest)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/carmelfluffydog)
 [![Home Assistant 2024.1+](https://img.shields.io/badge/Home%20Assistant-2024.1%2B-41BDF5.svg)](https://www.home-assistant.io/)
 
 ![Canvas Homework Plus: the homework card for kids and the grades card for parents](docs/images/hero.png)
@@ -21,7 +22,7 @@ Canvas Homework Plus brings your kids' [Canvas](https://www.instructure.com/canv
 - 🗓️ **Look ahead week by week.** Arrow through the coming weeks to plan around breaks, projects, and tests.
 - 🎯 **A grades view just for parents.** A radar chart, class grades with 3-week trends, recently graded work, missing work, and big assignments coming up.
 - 🔒 **Private by design.** It runs in your Home Assistant and talks directly to your school's Canvas. No extra cloud service in between.
-- 💙 **Free and open source.**
+- 💙 **Free and open source.** If it helps your family, you can [chip in on Ko-fi](#support-this-project).
 
 ## Gallery
 
@@ -411,6 +412,12 @@ Then open:
 - Options form: `http://127.0.0.1:8765/preview/config-flow.html?step=options`
 
 </details>
+
+## Support this project
+
+You can help make this the best Canvas integration for Home Assistant. I'm a busy dad with 3 kiddos and a fluffy dog, so there's little room in the budget for the AI subscription that would multiply my efforts. If this integration helps your family, please consider a donation, even a small one. It would be a great encouragement!
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/carmelfluffydog)
 
 ## Credits and inspiration
 
