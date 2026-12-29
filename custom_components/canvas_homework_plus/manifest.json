@@ -3,10 +3,10 @@
   "name": "Canvas Homework Plus",
   "config_flow": true,
   "dependencies": ["frontend", "http"],
-  "documentation": "https://canvas.instructure.com/doc/api/",
-  "issue_tracker": "",
+  "documentation": "https://github.com/CarmelFluffyDog/canvas-homework-plus",
+  "issue_tracker": "https://github.com/CarmelFluffyDog/canvas-homework-plus/issues",
   "requirements": [],
-  "codeowners": [],
+  "codeowners": ["@CarmelFluffyDog"],
   "iot_class": "cloud_polling",
   "version": "1.0.0"
 }

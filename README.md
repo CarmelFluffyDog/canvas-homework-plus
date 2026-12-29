@@ -27,11 +27,11 @@ This integration was written against the public [Canvas REST API](https://canvas
 ### Step 2: Install the integration
 
 1. In HACS, open the three-dot menu → **Custom repositories**
-2. Add this repository's URL and set the type to **Integration**
+2. Add `https://github.com/CarmelFluffyDog/canvas-homework-plus` and set the type to **Integration**
 3. Find **Canvas Homework Plus** in HACS and click **Install**
 4. Restart Home Assistant (`ha core restart`)
 
-HACS copies this repository into `custom_components/canvas_homework_plus` because `hacs.json` sets `content_in_root`.
+HACS installs `custom_components/canvas_homework_plus` from this repository.
 
 ### Step 3: Configure
 
@@ -190,7 +190,7 @@ Then open:
 
 ## License
 
-See [LICENSE.TODO](LICENSE.TODO). The owner still needs to choose a license.
+See [LICENSE.TODO](LICENSE.TODO). The owner still needs to choose a license. HACS default-store inclusion will need a license later.
 
 ## Updating
 
