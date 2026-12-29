@@ -464,7 +464,7 @@ async function main() {
     }
 
 
-    // 1.1.0: Parent grades card checks + screenshots.
+    // 1.1.1: Parent grades card checks + screenshots.
     {
       const base = "http://127.0.0.1:" + PAGE_PORT + "/preview/index.html";
       const captureFull = async (file, captureBeyond = true) => {

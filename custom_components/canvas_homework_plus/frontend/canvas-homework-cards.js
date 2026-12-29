@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.0";
+const CARD_VERSION = "1.1.1";
 const OVERDUE_DUE_DATE = "due_date";
 const OVERDUE_MISSING = "missing";
 const OVERDUE_HIDDEN = "hidden";
@@ -948,12 +948,12 @@ function renderDayAssignment(assignment, today, expandedId, sectionKind) {
   else if (tone === "overdue") when = assignment.due ? `Overdue · ${shortDueDate(assignment.due)}` : "Overdue";
   else if (!assignment.due) when = "No due date";
   else if (sectionKind === "past") when = shortDueDate(assignment.due);
-  else when = formatTime(assignment.due);
+  // Regular day rows: the day header already says when it's due, so only points show.
   return `
     <article class="chw-row is-day tone-${tone}${expanded ? " is-open" : ""}" style="--chw-class:${escapeHtml(color)}">
       <button class="chw-row-btn" type="button" data-assignment-id="${escapeHtml(assignment.row_key ?? assignment.id)}" aria-expanded="${expanded ? "true" : "false"}">
         <span class="chw-class-tag"><span class="chw-class-dot" style="background:${escapeHtml(color)}"></span><span class="chw-class-name">${escapeHtml(assignment.course_name || "Class")}</span></span>
-        <span class="chw-due">${escapeHtml(when)}</span>
+        ${when ? `<span class="chw-due">${escapeHtml(when)}</span>` : ""}
         <span class="chw-name">${escapeHtml(assignment.name || "Assignment")}</span>
         <span class="chw-points">${escapeHtml(formatPoints(assignment))}</span>
       </button>
@@ -2823,6 +2823,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.0";
+import "./canvas-grades-parent-card.js?v=1.1.1";
 
 export { CARD_VERSION };

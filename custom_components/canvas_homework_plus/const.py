@@ -6,7 +6,7 @@ DOMAIN = "canvas_homework_plus"
 INTEGRATION_NAME = "Canvas Homework Plus"
 PLATFORMS = ["sensor"]
 
-CARD_VERSION = "1.1.0"
+CARD_VERSION = "1.1.1"
 CARD_SCRIPT = "canvas-homework-cards.js"
 CARD_STATIC_PATH = f"/{DOMAIN}/frontend"
 CARD_SCRIPT_URL = f"{CARD_STATIC_PATH}/{CARD_SCRIPT}"
