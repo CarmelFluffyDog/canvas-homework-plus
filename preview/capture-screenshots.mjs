@@ -10,9 +10,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ARTIFACTS = "/opt/cursor/artifacts";
-const PAGE_PORT = 8765;
-const DEBUG_PORT = 9223;
+const ARTIFACTS = process.env.CANVAS_ARTIFACTS || "/opt/cursor/artifacts";
+const PAGE_PORT = Number(process.env.CANVAS_PAGE_PORT || 8765);
+const DEBUG_PORT = Number(process.env.CANVAS_DEBUG_PORT || 9223);
 
 const SHOTS = [
   { name: "portrait_kiosk_1080x1920_expand_buttons_r3c.png", query: "card=portrait&students=3&theme=light&select=1&shot=1", width: 1080, height: 1920 },

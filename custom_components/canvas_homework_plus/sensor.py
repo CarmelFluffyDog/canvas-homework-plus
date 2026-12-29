@@ -68,6 +68,7 @@ class HomeworkCollectionSensor(CoordinatorEntity, SensorEntity):
             f"{self._singular}_count": len(rows),
             "overdue_mode": (self.coordinator.data or {}).get("overdue_mode"),
             "school_url": (self.coordinator.data or {}).get("school_url"),
+            "days_ahead": (self.coordinator.data or {}).get("days_ahead"),
         }
         return attributes
 

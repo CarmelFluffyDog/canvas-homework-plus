@@ -10,9 +10,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const ARTIFACTS = "/opt/cursor/artifacts";
-const PAGE_PORT = 8765;
-const DEBUG_PORT = 9233;
+const ARTIFACTS = process.env.CANVAS_ARTIFACTS || "/opt/cursor/artifacts";
+const PAGE_PORT = Number(process.env.CANVAS_PAGE_PORT || 8765);
+const DEBUG_PORT = Number(process.env.CANVAS_DEBUG_PORT || 9233);
 
 const CASES = [
   { card: "portrait", students: 1, width: 1080, height: 1920, shot: "portrait_1_student_1080x1920_r4.png" },
@@ -212,6 +212,48 @@ async function main() {
       } else {
         console.log(`checked ${testCase.card} ${testCase.students} students at ${testCase.width}x${testCase.height}`);
       }
+    }
+
+    // Week navigation and days-ahead checks (portrait, 3 students, 1080x1920).
+    {
+      const base = "http://127.0.0.1:" + PAGE_PORT + "/preview/index.html?card=portrait&students=3&theme=light&select=1&shot=1";
+      const probe = "(() => { const c = document.querySelector('canvas-homework-portrait'); const r = c.shadowRoot; const nav = r.querySelector('.chw-week-nav'); const charts = [...r.querySelectorAll('svg.chw-chart')]; return { title: nav?.querySelector('.chw-week-title')?.innerText || '', offset: c._weekOffset, prevDisabled: Boolean(nav?.querySelector('[data-week-step=\"-1\"]')?.disabled), nextDisabled: Boolean(nav?.querySelector('[data-week-step=\"1\"]')?.disabled), list: r.querySelector('.chw-lists')?.innerText || '', empty: Boolean(r.querySelector('.chw-empty-week')), chartH: charts[0]?.getBoundingClientRect().height || 0, chartBottom: Math.max(...charts.map((s) => s.getBoundingClientRect().bottom)), axis: parseFloat(getComputedStyle(charts[0]?.querySelector('.chw-axis')).fontSize) }; })()";
+      const click = (sel) => "document.querySelector('canvas-homework-portrait').shadowRoot.querySelector('" + sel + "')?.click()";
+      await open(cdp, base, 1080, 1920);
+      const current = await evaluate(cdp, probe);
+      if (!current.title.startsWith("This week")) throw new Error("week nav: expected 'This week', got " + current.title);
+      if (!current.prevDisabled) throw new Error("week nav: previous arrow should be disabled on the current week");
+      if (current.chartH < 380) throw new Error("portrait 3: charts should be tall on a kiosk, got " + current.chartH);
+      await evaluate(cdp, click('.chw-week-nav [data-week-step=\"1\"]'));
+      const next = await evaluate(cdp, probe);
+      if (next.offset !== 1 || !next.title.startsWith("Next week")) throw new Error("week nav: next arrow did not move to next week: " + JSON.stringify(next.title));
+      if (/Missing/.test(next.list)) throw new Error("week nav: missing work should only show on the current week");
+      await evaluate(cdp, click('.chw-week-nav [data-week-title], .chw-week-nav .chw-week-label'));
+      let empty = null;
+      for (let i = 0; i < 6; i += 1) {
+        await evaluate(cdp, click('.chw-week-nav [data-week-step=\"1\"]'));
+        const state = await evaluate(cdp, probe);
+        if (state.empty) { empty = state; break; }
+        if (state.nextDisabled) break;
+      }
+      if (empty) {
+        if (!/Nothing due/.test(empty.list)) throw new Error("empty week: expected 'Nothing due' message");
+        if (empty.chartH < 380) throw new Error("empty week: charts should stay tall, got " + empty.chartH);
+      }
+      await open(cdp, base + "&days=14", 1080, 1920);
+      let steps = 0;
+      for (let i = 0; i < 8; i += 1) {
+        const state = await evaluate(cdp, probe);
+        if (state.nextDisabled) break;
+        await evaluate(cdp, click('.chw-week-nav [data-week-step=\"1\"]'));
+        steps += 1;
+      }
+      const end = await evaluate(cdp, probe);
+      if (steps > 3) throw new Error("days_ahead 14 should limit navigation to about 2-3 weeks, got " + steps);
+      await evaluate(cdp, click('.chw-week-nav [data-week-step=\"-1\"]'));
+      const back = await evaluate(cdp, probe);
+      if (back.offset !== end.offset - 1) throw new Error("week nav: previous arrow did not go back");
+      console.log("checked week navigation, empty week, and days_ahead limit");
     }
 
     for (const shot of CONFIG_SHOTS) {

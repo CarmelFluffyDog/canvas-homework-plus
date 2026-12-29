@@ -36,7 +36,7 @@ async def async_register_cards(hass: HomeAssistant) -> None:
         if not getattr(resources, "loaded", True):
             await resources.async_load()
             resources.loaded = True
-        wanted = f"{CARD_SCRIPT_URL}?v=1"
+        wanted = f"{CARD_SCRIPT_URL}?v=1.0.3"
         keep_id = None
         stale: list[str] = []
         for item in list(resources.async_items()):
@@ -68,5 +68,5 @@ async def async_register_cards(hass: HomeAssistant) -> None:
         registered = keep_id is not None
 
     if not registered:
-        add_extra_js_url(hass, f"{CARD_SCRIPT_URL}?v=1")
+        add_extra_js_url(hass, f"{CARD_SCRIPT_URL}?v=1.0.3")
         _LOGGER.debug("Loaded Canvas Homework Plus cards through extra JavaScript")

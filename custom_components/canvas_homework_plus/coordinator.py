@@ -16,8 +16,11 @@ from .api import ERR_BAD_TOKEN, CanvasApi, CanvasRequestError
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_CANVAS_URL,
+    CONF_DAYS_AHEAD,
     CONF_REFRESH_MINUTES,
     CONF_TRACK_SELF,
+    DEFAULT_DAYS_AHEAD,
+    MAX_DAYS_AHEAD,
     DEFAULT_REFRESH_MINUTES,
     DOMAIN,
 )
@@ -111,6 +114,7 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             "submissions": shown_submissions,
             "school_url": self.api.school_url,
             "overdue_mode": overdue_mode(options),
+            "days_ahead": bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, MAX_DAYS_AHEAD),
         }
 
     async def _students(self, saved: list[dict[str, Any]]) -> list[dict[str, Any]]:

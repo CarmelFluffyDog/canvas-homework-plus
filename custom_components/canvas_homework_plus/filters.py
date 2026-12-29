@@ -13,6 +13,7 @@ try:
         CONF_OVERDUE_MODE,
         CONF_SHOW_COMPLETED,
         DEFAULT_DAYS_AHEAD,
+        MAX_DAYS_AHEAD,
         DEFAULT_OVERDUE_MODE,
         DEFAULT_SHOW_COMPLETED,
         OVERDUE_DUE_DATE,
@@ -27,6 +28,7 @@ except ImportError:  # Direct test loads do not use the package path.
         CONF_OVERDUE_MODE,
         CONF_SHOW_COMPLETED,
         DEFAULT_DAYS_AHEAD,
+        MAX_DAYS_AHEAD,
         DEFAULT_OVERDUE_MODE,
         DEFAULT_SHOW_COMPLETED,
         OVERDUE_DUE_DATE,
@@ -130,7 +132,7 @@ def keep_assignment(
             return False
 
     due = parse_due(assignment.get("due_at"))
-    days_ahead = bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 21)
+    days_ahead = bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, MAX_DAYS_AHEAD)
     mode = overdue_mode(options)
     today = now.astimezone(timezone.utc).date()
 

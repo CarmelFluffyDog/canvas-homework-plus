@@ -49,6 +49,11 @@ const ASSIGNMENTS = [
   { id: 1009, course_id: 205, name: "Oral practice recording", due_at: due(5, 16, 0), points_possible: 30, description: "Record a two-minute conversation using this week's verbs." },
   { id: 1010, course_id: 206, name: "Value scale studies", due_at: due(1, 13, 0), points_possible: 10, description: "Finish the five-step value scale in pencil." },
   { id: 1011, course_id: 206, name: "Sketchbook check-in", due_at: due(7, 9, 0), points_possible: 8, description: "Bring the sketchbook with three new studies." },
+  { id: 1012, course_id: 201, name: "Systems of equations quiz", due_at: due(8, 15, 0), points_possible: 30, description: "Quiz on solving systems by graphing and substitution." },
+  { id: 1013, course_id: 203, name: "Genetics Punnett squares", due_at: due(9, 11, 45), points_possible: 20, description: "Complete the Punnett square practice and answer the questions." },
+  { id: 1014, course_id: 204, name: "Renaissance timeline", due_at: due(11, 10, 0), points_possible: 15, description: "Build a timeline of ten Renaissance events." },
+  { id: 1015, course_id: 202, name: "Narrative final draft", due_at: due(21, 9, 0), points_possible: 50, description: "Submit the revised final draft." },
+  { id: 1016, course_id: 205, name: "Culture presentation", due_at: due(22, 16, 0), points_possible: 40, description: "Present a five-minute talk about a Spanish-speaking country." },
 
   // Jordan Hale
   { id: 2001, course_id: 301, name: "Triangle congruence proofs", due_at: due(0, 14, 30), points_possible: 20, description: "Prove the three assigned congruence statements." },
@@ -61,6 +66,10 @@ const ASSIGNMENTS = [
   { id: 2008, course_id: 305, name: "Scale sheet", due_at: due(-2, 15, 0), points_possible: 5, description: "Concert B-flat scale, two octaves." },
   { id: 2009, course_id: 305, name: "Practice log", due_at: due(6, 18, 0), points_possible: 10, description: "Log 80 minutes of practice across the week." },
   { id: 2010, course_id: 301, name: "Quiz corrections", due_at: due(7, 8, 0), points_possible: 8, description: "Correct missed quiz items and explain the error." },
+  { id: 2011, course_id: 302, name: "Book club discussion prep", due_at: due(8, 10, 15), points_possible: 12, description: "Prepare two discussion questions for book club." },
+  { id: 2012, course_id: 303, name: "Plate tectonics poster", due_at: due(10, 9, 0), points_possible: 25, description: "Make a poster showing the three plate boundary types." },
+  { id: 2013, course_id: 305, name: "Winter concert music check", due_at: due(12, 18, 0), points_possible: 20, description: "Play the concert pieces for a grade." },
+  { id: 2014, course_id: 304, name: "Local government interview", due_at: due(23, 11, 0), points_possible: 30, description: "Interview a local official or summarize a council meeting." },
 
   // Samira Okonkwo
   { id: 3001, course_id: 401, name: "Limits worksheet", due_at: due(0, 16, 0), points_possible: 30, description: "Evaluate each limit algebraically and check two with a graph." },
@@ -74,13 +83,17 @@ const ASSIGNMENTS = [
   { id: 3009, course_id: 406, name: "Loop tracing exercise", due_at: due(1, 15, 45), points_possible: 18, description: "Trace each loop and write the final printed output." },
   { id: 3010, course_id: 406, name: "Mini project proposal", due_at: due(7, 15, 45), points_possible: 35, description: "One-page proposal: goal, inputs, and a sample output." },
   { id: 3011, course_id: 404, name: "Chapter outline", due_at: due(-1, 9, 30), points_possible: 14, description: "Outline chapter 12 before the discussion." },
+  { id: 3012, course_id: 401, name: "Derivatives introduction", due_at: due(8, 16, 0), points_possible: 24, description: "Find each derivative using the limit definition." },
+  { id: 3013, course_id: 403, name: "Mole conversions lab", due_at: due(9, 13, 20), points_possible: 26, description: "Write up the mole conversion lab." },
+  { id: 3014, course_id: 406, name: "Mini project milestone", due_at: due(12, 15, 45), points_possible: 20, description: "Show a working draft of the mini project." },
+  { id: 3015, course_id: 402, name: "Essay outline", due_at: due(20, 8, 0), points_possible: 15, description: "Outline the literary analysis essay." },
 ];
 
 function courseById(courseId) {
   return COURSES.find((course) => course.id === courseId);
 }
 
-export function buildHass({ studentCount = 3, overdueMode = "missing" } = {}) {
+export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead = 30 } = {}) {
   const students = STUDENTS.slice(0, studentCount);
   const studentIds = new Set(students.map((student) => student.id));
   const courses = COURSES.filter((course) => studentIds.has(course.student)).map((course) => ({
@@ -131,11 +144,11 @@ export function buildHass({ studentCount = 3, overdueMode = "missing" } = {}) {
     states: {
       "sensor.canvas_students": {
         state: students.length,
-        attributes: { student: students, student_count: students.length, overdue_mode: overdueMode },
+        attributes: { student: students, student_count: students.length, overdue_mode: overdueMode, days_ahead: daysAhead },
       },
       "sensor.canvas_courses": {
         state: courses.length,
-        attributes: { course: courses, course_count: courses.length, overdue_mode: overdueMode },
+        attributes: { course: courses, course_count: courses.length, overdue_mode: overdueMode, days_ahead: daysAhead },
       },
       "sensor.canvas_assignments": {
         state: assignments.length,
@@ -144,11 +157,12 @@ export function buildHass({ studentCount = 3, overdueMode = "missing" } = {}) {
           assignments,
           assignment_count: assignments.length,
           overdue_mode: overdueMode,
+          days_ahead: daysAhead,
         },
       },
       "sensor.canvas_submissions": {
         state: submissions.length,
-        attributes: { submission: submissions, submission_count: submissions.length, overdue_mode: overdueMode },
+        attributes: { submission: submissions, submission_count: submissions.length, overdue_mode: overdueMode, days_ahead: daysAhead },
       },
     },
   };

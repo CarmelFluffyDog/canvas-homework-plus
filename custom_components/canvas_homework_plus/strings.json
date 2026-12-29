@@ -33,12 +33,13 @@
         "description": "Choose how often Canvas is checked, how far ahead to look, and how overdue work should appear. Teachers often grade late, so the default only shows items Canvas marks as missing.",
         "data": {
           "refresh_minutes": "Refresh interval (minutes)",
-          "days_ahead": "Days ahead",
+          "days_ahead": "Days ahead to load",
           "show_completed": "Include completed and submitted work",
           "overdue_mode": "Overdue homework"
         },
         "data_description": {
-          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely."
+          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely.",
+          "days_ahead": "How far ahead homework is loaded (default 30, up to 60). The cards show one week at a time; use the arrows to look further ahead."
         }
       },
       "reauth_confirm": {
@@ -81,12 +82,13 @@
         "description": "Choose how often Canvas is checked, how much upcoming homework to keep, and how overdue work should appear.",
         "data": {
           "refresh_minutes": "Refresh interval (minutes)",
-          "days_ahead": "Days ahead",
+          "days_ahead": "Days ahead to load",
           "show_completed": "Include completed and submitted work",
           "overdue_mode": "Overdue homework"
         },
         "data_description": {
-          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely."
+          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely.",
+          "days_ahead": "How far ahead homework is loaded (default 30, up to 60). The cards show one week at a time; use the arrows to look further ahead."
         }
       },
       "courses": {

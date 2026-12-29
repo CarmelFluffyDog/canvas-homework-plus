@@ -188,6 +188,51 @@ def test_overdue_modes() -> None:
     assert [item["id"] for item in defaulted] == [2, 3]
 
 
+def test_days_ahead_default_and_max() -> None:
+    const = load("const")
+    assert const.DEFAULT_DAYS_AHEAD == 30
+    assert const.MAX_DAYS_AHEAD == 60
+    # Missing option falls back to 30 days.
+    assert filters.bounded_int({}, "days_ahead", const.DEFAULT_DAYS_AHEAD, 1, const.MAX_DAYS_AHEAD) == 30
+    assert filters.bounded_int(None, "days_ahead", const.DEFAULT_DAYS_AHEAD, 1, const.MAX_DAYS_AHEAD) == 30
+    # Values are clamped to 1..60.
+    assert filters.bounded_int({"days_ahead": 90}, "days_ahead", const.DEFAULT_DAYS_AHEAD, 1, const.MAX_DAYS_AHEAD) == 60
+    assert filters.bounded_int({"days_ahead": 0}, "days_ahead", const.DEFAULT_DAYS_AHEAD, 1, const.MAX_DAYS_AHEAD) == 1
+    assert filters.bounded_int({"days_ahead": "45"}, "days_ahead", const.DEFAULT_DAYS_AHEAD, 1, const.MAX_DAYS_AHEAD) == 45
+    assert filters.bounded_int({"days_ahead": "abc"}, "days_ahead", const.DEFAULT_DAYS_AHEAD, 1, const.MAX_DAYS_AHEAD) == 30
+
+
+def test_days_ahead_window_filters_assignments() -> None:
+    now = datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+    assignments = [
+        {"id": 1, "due_at": "2027-01-05T12:00:00Z"},
+        {"id": 2, "due_at": "2027-01-20T12:00:00Z"},
+        {"id": 3, "due_at": "2027-02-20T12:00:00Z"},
+        {"id": 4, "due_at": "2027-03-20T12:00:00Z"},
+    ]
+    kept_default = filters.filter_homework(assignments, [], {}, now=now)
+    assert [item["id"] for item in kept_default] == [1, 2]
+    kept_max = filters.filter_homework(assignments, [], {"days_ahead": 60}, now=now)
+    assert [item["id"] for item in kept_max] == [1, 2, 3]
+    kept_huge = filters.filter_homework(assignments, [], {"days_ahead": 500}, now=now)
+    assert [item["id"] for item in kept_huge] == [1, 2, 3]
+
+
+def test_sensor_publishes_days_ahead_and_cards_default_30() -> None:
+    root = COMPONENT
+    sensor = (root / "sensor.py").read_text()
+    assert '"days_ahead": (self.coordinator.data or {}).get("days_ahead")' in sensor
+    coordinator = (root / "coordinator.py").read_text()
+    assert '"days_ahead": bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, MAX_DAYS_AHEAD)' in coordinator
+    cards = (root / "frontend" / "canvas-homework-cards.js").read_text()
+    assert "const DEFAULT_LOOK_AHEAD_DAYS = 30;" in cards
+    assert "attributes?.days_ahead" in cards
+    # Week navigation controls exist on the card and in the overlay.
+    assert "data-week-step" in cards
+    assert "data-week-jump" in cards
+    assert "120000" in cards
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

@@ -8,12 +8,53 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.3";
 const OVERDUE_DUE_DATE = "due_date";
 const OVERDUE_MISSING = "missing";
 const OVERDUE_HIDDEN = "hidden";
-const CHART_DAYS = 8; // today through the next 7 days
+const CHART_DAYS = 7; // one Monday–Sunday week
 const MIN_SEGMENT = 4;
+const DEFAULT_LOOK_AHEAD_DAYS = 30;
+
+// Lexend (SIL Open Font License 1.1) is bundled next to this module and served
+// from the integration's own static path, so the cards never need a CDN.
+const FONT_URL = (() => {
+  try {
+    return new URL("./fonts/lexend-latin-variable.ttf", import.meta.url).href;
+  } catch {
+    return "/canvas_homework_plus/frontend/fonts/lexend-latin-variable.ttf";
+  }
+})();
+const FONT_STACK = `"Lexend", "Nunito", "Segoe UI", Roboto, system-ui, sans-serif`;
+
+function fontFaceCss() {
+  return `
+    @font-face {
+      font-family: "Lexend";
+      src: url("${FONT_URL}") format("truetype");
+      font-weight: 100 900;
+      font-style: normal;
+      font-display: swap;
+    }`;
+}
+
+function ensureFontLoaded() {
+  // Also register the face on the document so it is ready before the first paint
+  // of SVG text inside the shadow root.
+  try {
+    if (typeof FontFace === "undefined" || !document.fonts || window.__CANVAS_HOMEWORK_FONT) return;
+    window.__CANVAS_HOMEWORK_FONT = true;
+    const face = new FontFace("Lexend", `url("${FONT_URL}") format("truetype")`, {
+      weight: "100 900",
+      style: "normal",
+      display: "swap",
+    });
+    document.fonts.add(face);
+    face.load().catch(() => {});
+  } catch {
+    // Fall back to the system font stack.
+  }
+}
 
 const COURSE_PALETTE = [
   "#0072B2",
@@ -144,8 +185,8 @@ function formatDueLong(date) {
   });
 }
 
-function weekdayLabel(date, today) {
-  if (dayKey(date) === dayKey(today)) return "Today";
+function weekdayLabel(date) {
+  // Always the weekday; today is marked with colour instead so labels never collide.
   return date.toLocaleDateString(undefined, { weekday: "short" });
 }
 
@@ -180,6 +221,19 @@ function studentIdFromCourse(course) {
   if (!enrollment) return null;
   const userId = enrollment.user_id ?? enrollment.userId;
   return userId == null || userId === "" ? null : String(userId);
+}
+
+function lookAheadDaysFrom(hass, config) {
+  // Advanced YAML override wins; otherwise follow the integration's "Days ahead" option.
+  const override = Number(config?.look_ahead_days);
+  if (config?.look_ahead_days != null && config.look_ahead_days !== "" && Number.isFinite(override) && override > 0) {
+    return override;
+  }
+  for (const kind of ["assignments", "students", "courses", "submissions"]) {
+    const value = Number(hass?.states?.[entityIdFromConfig(config, kind)]?.attributes?.days_ahead);
+    if (Number.isFinite(value) && value > 0) return value;
+  }
+  return DEFAULT_LOOK_AHEAD_DAYS;
 }
 
 function overdueModeFrom(hass, config) {
@@ -218,11 +272,45 @@ function dueLabel(assignment, today) {
   return due.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
 }
 
-function normalizeModel(hass, config, now) {
+function startOfWeek(date) {
+  const day = startOfDay(date);
+  const shift = (day.getDay() + 6) % 7; // Monday = 0
+  return addDays(day, -shift);
+}
+
+function weeksBetween(fromMonday, toMonday) {
+  return Math.round((startOfDay(toMonday) - startOfDay(fromMonday)) / 86400000 / 7);
+}
+
+function formatWeekRange(start, end) {
+  const sameMonth = start.getMonth() === end.getMonth() && start.getFullYear() === end.getFullYear();
+  const left = start.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const right = sameMonth
+    ? String(end.getDate())
+    : end.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return `${left}–${right}`;
+}
+
+function shortDueDate(date) {
+  return date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+function normalizeModel(hass, config, now, requestedWeek = 0) {
   const today = startOfDay(now);
-  const lookAheadDays = Number(config.look_ahead_days ?? 7);
+  const lookAheadDays = lookAheadDaysFrom(hass, config);
   const overdueCutoffDays = Number(config.overdue_cutoff_days ?? 5);
-  const lookAheadEnd = addDays(today, Number.isFinite(lookAheadDays) ? lookAheadDays : 7);
+  const lookAheadEnd = addDays(today, lookAheadDays);
+  const currentWeekStart = startOfWeek(today);
+  const maxWeek = Math.max(0, weeksBetween(currentWeekStart, startOfWeek(lookAheadEnd)));
+  const weekOffset = Math.max(0, Math.min(maxWeek, Number(requestedWeek) || 0));
+  const weekStart = addDays(currentWeekStart, weekOffset * 7);
+  const weekEnd = addDays(weekStart, 6);
+  const week =
+    weekOffset === 0
+      ? { offset: 0, title: "This week", range: formatWeekRange(weekStart, weekEnd) }
+      : weekOffset === 1
+        ? { offset: 1, title: "Next week", range: formatWeekRange(weekStart, weekEnd) }
+        : { offset: weekOffset, title: formatWeekRange(weekStart, weekEnd), range: `In ${weekOffset} weeks` };
   const overdueStart = addDays(today, -(Number.isFinite(overdueCutoffDays) ? overdueCutoffDays : 5));
   const overdueMode = overdueModeFrom(hass, config);
 
@@ -265,7 +353,7 @@ function normalizeModel(hass, config, now) {
     })
     .slice(0, 3);
 
-  const chartEnd = addDays(today, CHART_DAYS - 1);
+  const chartEnd = weekEnd;
 
   const enriched = assignments
     .map((assignment) => {
@@ -306,16 +394,29 @@ function normalizeModel(hass, config, now) {
   function inListWindow(assignment) {
     const dueDay = startOfDay(assignment.due);
     if (!keepPastDue(assignment)) return false;
-    if (assignment.missing && dueDay < today) return true;
-    if (dueDay < today) return dueDay >= overdueStart;
-    return dueDay <= lookAheadEnd;
+    if (dueDay < today) {
+      // Overdue / missing work only appears on the current week.
+      if (weekOffset !== 0) return false;
+      if (assignment.missing) return true;
+      return dueDay >= overdueStart;
+    }
+    if (dueDay > lookAheadEnd) return false;
+    // Earlier days of the current week (e.g. Monday when today is Tuesday) stay visible.
+    const from = weekOffset === 0 ? weekStart : weekStart;
+    return dueDay >= from && dueDay <= weekEnd;
+  }
+
+  function inChartWeek(assignment) {
+    const dueDay = startOfDay(assignment.due);
+    if (dueDay < weekStart || dueDay > weekEnd) return false;
+    if (dueDay > lookAheadEnd) return false;
+    return keepPastDue(assignment);
   }
 
   const visibleStudents = studentModels.map((student) => {
-    const studentAssignments = enriched.filter(
-      (assignment) => assignment.student_id === student.id && keepPastDue(assignment)
-    );
-    const listAssignments = studentAssignments
+    const studentAll = enriched.filter((assignment) => assignment.student_id === student.id);
+    const studentAssignments = studentAll.filter(inChartWeek);
+    const listAssignments = studentAll
       .filter(inListWindow)
       .sort((a, b) => a.due - b.due || String(a.name).localeCompare(String(b.name)));
 
@@ -352,7 +453,7 @@ function normalizeModel(hass, config, now) {
 
     const days = [];
     for (let offset = 0; offset < CHART_DAYS; offset += 1) {
-      const date = addDays(today, offset);
+      const date = addDays(weekStart, offset);
       const key = dayKey(date);
       const dayAssignments = studentAssignments
         .filter((assignment) => dayKey(startOfDay(assignment.due)) === key)
@@ -372,7 +473,9 @@ function normalizeModel(hass, config, now) {
       days.push({
         key,
         date,
-        label: weekdayLabel(date, today),
+        label: weekdayLabel(date),
+        isToday: dayKey(date) === dayKey(today),
+        isPast: date < today,
         shortDate: date.toLocaleDateString(undefined, { month: "numeric", day: "numeric" }),
         segments,
         assignments: dayAssignments,
@@ -418,6 +521,21 @@ function normalizeModel(hass, config, now) {
     });
 
     const maxTotal = Math.max(MIN_SEGMENT, ...days.map((day) => day.total));
+    const upcoming = studentAll
+      .filter((assignment) => {
+        const dueDay = startOfDay(assignment.due);
+        return dueDay > weekEnd && dueDay >= today && dueDay <= lookAheadEnd;
+      })
+      .sort((a, b) => a.due - b.due);
+    const nextDue = upcoming.length
+      ? {
+          date: startOfDay(upcoming[0].due),
+          label: shortDueDate(upcoming[0].due),
+          week: weeksBetween(currentWeekStart, startOfWeek(upcoming[0].due)),
+          name: upcoming[0].name,
+        }
+      : null;
+
     const dueToday = listAssignments.filter((assignment) => dueTone(assignment, today) === "today").length;
     const dueTomorrow = listAssignments.filter((assignment) => dueTone(assignment, today) === "tomorrow").length;
     const overdue = listAssignments.filter((assignment) => {
@@ -438,11 +556,12 @@ function normalizeModel(hass, config, now) {
       overdue,
       overdueMode,
       chartEnd,
+      nextDue,
       assignmentCount: listAssignments.length,
     };
   });
 
-  return { today, students: visibleStudents, now };
+  return { today, students: visibleStudents, now, week, weekOffset, maxWeek, lookAheadDays, weekStart, weekEnd };
 }
 
 function renderChart(student, layout, options = {}) {
@@ -450,9 +569,21 @@ function renderChart(student, layout, options = {}) {
   const selectable = Boolean(options.selectable);
   const selected = Boolean(options.selected);
   const spacious = Boolean(options.spacious);
-  const width = layout === "portrait" ? (compact ? 360 : spacious ? 960 : 720) : spacious ? 720 : 420;
-  const height = layout === "portrait" ? (compact ? 148 : spacious ? 280 : 200) : spacious ? 200 : 176;
-  const pad = { top: 22, right: 8, bottom: 36, left: 8 };
+  // When the card has measured its charts, draw in real pixels so the chart can be
+  // as tall as the screen allows and the day labels keep a readable size.
+  const px = options.px && options.px.w > 60 && options.px.h > 60 ? options.px : null;
+  const width = px ? Math.round(px.w) : layout === "portrait" ? (compact ? 360 : spacious ? 960 : 720) : spacious ? 720 : 420;
+  const height = px ? Math.round(px.h) : layout === "portrait" ? (compact ? 176 : spacious ? 300 : 220) : spacious ? 230 : 200;
+  const axisFont = px ? Math.round(Math.max(15, Math.min(px.font || 22, width / 11.5))) : 0;
+  const subFont = px ? Math.round(axisFont * 0.84) : 0;
+  const slot = (width - 16) / Math.max(1, student.days.length);
+  const compactDay = px ? slot < 96 : compact;
+  const shortWeekday = Boolean(px) && layout === "portrait" && slot < 62;
+  const axisFontFit = px ? Math.round(Math.max(14, Math.min(axisFont, slot / (shortWeekday ? 1.5 : layout === "portrait" ? 2.3 : 2.6)))) : 0;
+  const totalFont = px ? Math.round(axisFont * 1.12) : 0;
+  const pad = px
+    ? { top: totalFont + 12, right: 8, bottom: axisFont + subFont + 20, left: 8 }
+    : { top: 26, right: 8, bottom: 40, left: 8 };
   const innerW = width - pad.left - pad.right;
   const innerH = height - pad.top - pad.bottom;
   const gap = compact ? 6 : 8;
@@ -483,7 +614,7 @@ function renderChart(student, layout, options = {}) {
       const totalLabel = day.segments.length
         ? `<text x="${(x + barW / 2).toFixed(2)}" y="${Math.max(12, y - 4).toFixed(2)}" text-anchor="middle" class="chw-bar-total">${escapeHtml(formatDayTotal(day.pointsTotal))}</text>`
         : "";
-      const labelY = height - 18;
+      const labelY = px ? height - subFont - 12 : height - 18;
       const dateY = height - 6;
       return `
         <g>
@@ -491,8 +622,8 @@ function renderChart(student, layout, options = {}) {
           ${segments}
           ${dividers.join("")}
           ${totalLabel}
-          <text x="${(x + barW / 2).toFixed(2)}" y="${labelY}" text-anchor="middle" class="chw-axis">${escapeHtml(day.label)}</text>
-          <text x="${(x + barW / 2).toFixed(2)}" y="${dateY}" text-anchor="middle" class="chw-axis-sub">${escapeHtml(day.shortDate)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${labelY}" text-anchor="middle" class="chw-axis${day.isToday ? " is-today" : ""}${day.isPast ? " is-past" : ""}">${escapeHtml(shortWeekday ? day.label.slice(0, 2) : day.label)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${dateY}" text-anchor="middle" class="chw-axis-sub${compact ? " is-compact" : ""}${day.isToday ? " is-today" : ""}${day.isPast ? " is-past" : ""}">${escapeHtml(compactDay ? String(day.date.getDate()) : day.shortDate)}</text>
         </g>`;
     })
     .join("");
@@ -522,21 +653,23 @@ function renderChart(student, layout, options = {}) {
       <header class="chw-student-head">
         <div>
           <h3>${escapeHtml(student.fullName)}${selected ? ` <span class="chw-name-chip">Selected</span>` : ""}</h3>
-          <p>${student.assignmentCount} open · ${student.dueToday} today · ${student.dueTomorrow} tomorrow${
+          <p>${student.assignmentCount} ${options.futureWeek ? "due" : "open"}${options.futureWeek ? "" : ` · ${student.dueToday} today · ${student.dueTomorrow} tomorrow`}${
             student.overdue
               ? ` · ${student.overdue} ${student.overdueMode === "missing" ? "missing" : "overdue"}`
               : ""
           }</p>
         </div>
       </header>
-      <svg class="chw-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Homework points for ${escapeHtml(student.fullName)} over the next 8 days">
+      <svg class="chw-chart${px ? " is-sized" : ""}" viewBox="0 0 ${width} ${height}" preserveAspectRatio="xMidYMid meet"${
+        px ? ` style="--chw-axis-font:${axisFontFit}px;--chw-sub-font:${subFont}px;--chw-total-font:${totalFont}px"` : ""
+      } role="img" aria-label="Homework points for ${escapeHtml(student.fullName)} this week">
         ${bars}
       </svg>
       <div class="chw-legend">${legend || `<span class="chw-empty-inline">No classes with upcoming work</span>`}</div>
     </section>`;
 }
 
-function renderStudentTabs(students, selectedId) {
+function renderStudentTabs(students, selectedId, futureWeek = false) {
   return `
     <div class="chw-student-tabs" role="tablist" aria-label="Students">
       ${students
@@ -544,7 +677,7 @@ function renderStudentTabs(students, selectedId) {
           const selected = String(student.id) === String(selectedId);
           return `<button class="chw-student-tab${selected ? " is-selected" : ""}" type="button" role="tab" aria-selected="${selected ? "true" : "false"}" data-student-id="${escapeHtml(student.id)}">
             <span>${escapeHtml(student.name)}</span>
-            <span class="chw-tab-counts">${student.assignmentCount} open · ${student.dueToday} today</span>
+            <span class="chw-tab-counts">${student.assignmentCount} ${futureWeek ? "due" : `open · ${student.dueToday} today`}</span>
           </button>`;
         })
         .join("")}
@@ -589,12 +722,50 @@ function renderAssignment(assignment, today, expandedId) {
     </article>`;
 }
 
-function renderStudentList(student, today, expandedId) {
+function renderWeekNav(model, placement = "card") {
+  const { week, weekOffset, maxWeek } = model;
+  const prevDisabled = weekOffset <= 0;
+  const nextDisabled = weekOffset >= maxWeek;
+  const overlay = placement === "overlay";
+  return `
+    <div class="chw-week-nav${overlay ? " is-overlay" : ""}" role="group" aria-label="Week">
+      <button class="chw-week-btn" type="button" data-week-step="-1" aria-label="Previous week" ${prevDisabled ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      </button>
+      <button class="chw-week-label" type="button" data-week-reset aria-label="${escapeHtml(`${week.title}, ${week.range}. Tap to return to this week`)}" ${weekOffset === 0 ? 'aria-current="date"' : ""}>
+        <span class="chw-week-title">${escapeHtml(week.title)}</span>
+        <span class="chw-week-range">${escapeHtml(week.range)}${weekOffset !== 0 ? " · tap for this week" : ""}</span>
+      </button>
+      <button class="chw-week-btn" type="button" data-week-step="1" aria-label="Next week" ${nextDisabled ? "disabled" : ""}>
+        <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M9 5l7 7-7 7" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"></path></svg>
+      </button>
+    </div>`;
+}
+
+function renderEmptyWeek(student, model) {
+  const when = model.weekOffset === 0 ? "this week" : model.weekOffset === 1 ? "next week" : `the week of ${model.week.title}`;
+  if (student.nextDue) {
+    return `
+      <button class="chw-empty-week" type="button" data-week-jump="${student.nextDue.week}">
+        <span class="chw-empty-emoji" aria-hidden="true">✓</span>
+        <span class="chw-empty-text">Nothing due ${escapeHtml(when)}</span>
+        <span class="chw-empty-next">Next: ${escapeHtml(student.nextDue.label)} <span aria-hidden="true">→</span></span>
+      </button>`;
+  }
+  return `
+    <div class="chw-empty-week is-static">
+      <span class="chw-empty-emoji" aria-hidden="true">✓</span>
+      <span class="chw-empty-text">Nothing due ${escapeHtml(when)}</span>
+      <span class="chw-empty-next">Nothing else due in the next ${model.lookAheadDays} days</span>
+    </div>`;
+}
+
+function renderStudentList(student, today, expandedId, model = null) {
   if (!student.courses.length) {
     return `
       <section class="chw-list-card">
         <h3>${escapeHtml(student.fullName)}</h3>
-        <p class="chw-empty">No upcoming homework.</p>
+        ${model ? renderEmptyWeek(student, model) : `<p class="chw-empty">No upcoming homework.</p>`}
       </section>`;
   }
 
@@ -619,8 +790,11 @@ function renderStudentList(student, today, expandedId) {
 function cardStyles(layout) {
   const portrait = layout === "portrait";
   return `
+    ${fontFaceCss()}
     :host {
       display: block;
+      container-type: inline-size;
+      container-name: chwcard;
       --chw-bg: var(--ha-card-background, var(--card-background-color, #ffffff));
       --chw-text: var(--primary-text-color, #1c1c1c);
       --chw-muted: var(--secondary-text-color, #5f6b76);
@@ -634,7 +808,10 @@ function cardStyles(layout) {
       --chw-missing: #6a1b9a;
       --chw-missing-bg: color-mix(in srgb, #6a1b9a 16%, var(--chw-bg));
       color: var(--chw-text);
-      font-family: var(--paper-font-body1_-_font-family, "Segoe UI", Roboto, sans-serif);
+      font-family: ${FONT_STACK};
+      font-weight: 450;
+      -webkit-font-smoothing: antialiased;
+      text-rendering: optimizeLegibility;
     }
     :host { height: var(--chw-host-height, auto); }
     ha-card { display: block; height: var(--chw-host-height, auto); }
@@ -792,6 +969,8 @@ function cardStyles(layout) {
     .layout-portrait.students-3 .chw-charts {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }
+    .layout-portrait.students-3 .chw-student-head { padding-right: 40px; }
+    .layout-portrait.students-3 .chw-expand-btn { width: 36px; height: 36px; top: 6px; right: 6px; }
     .layout-portrait.students-3 .chw-chart-card,
     .layout-portrait.students-2 .chw-chart-card { padding: 10px; }
     .layout-portrait.students-3 .chw-student-head h3 { font-size: 1.05rem; }
@@ -1013,6 +1192,243 @@ function cardStyles(layout) {
       .chw-chart { width: 100%; }
       .chw-title { flex-wrap: wrap; }
     }
+
+    /* ---- 1.0.3 typography: Lexend, larger, heavier, scales with card width ---- */
+    .chw-shell {
+      --chw-title: clamp(1.55rem, 1.05rem + 1.35cqw, 2.7rem);
+      --chw-name: clamp(1.2rem, 0.95rem + 0.75cqw, 1.9rem);
+      --chw-meta: clamp(0.9rem, 0.78rem + 0.32cqw, 1.2rem);
+      --chw-course: clamp(1.02rem, 0.88rem + 0.42cqw, 1.45rem);
+      --chw-row: clamp(1.02rem, 0.86rem + 0.48cqw, 1.5rem);
+      --chw-due: clamp(0.92rem, 0.8rem + 0.36cqw, 1.3rem);
+      --chw-legend: clamp(0.82rem, 0.72rem + 0.28cqw, 1.1rem);
+      font-size: var(--chw-row);
+      line-height: 1.3;
+    }
+    .chw-title { align-items: center; margin-bottom: clamp(10px, 1cqw, 18px); }
+    .chw-title h2 {
+      font-size: var(--chw-title);
+      font-weight: 800;
+      letter-spacing: -0.025em;
+      line-height: 1.1;
+    }
+    .chw-title span {
+      font-size: var(--chw-meta);
+      font-weight: 600;
+      padding: 0.3em 0.8em;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--primary-color, #0b6bcb) 10%, var(--chw-bg));
+      color: var(--chw-text);
+      white-space: nowrap;
+    }
+    .chw-chart-card, .chw-list-card { border-radius: 16px; }
+    .chw-student-head h3, .chw-list-card h3 {
+      font-size: var(--chw-name);
+      font-weight: 800;
+      letter-spacing: -0.015em;
+      line-height: 1.15;
+    }
+    .layout-portrait.students-3 .chw-student-head h3 {
+      font-size: clamp(1rem, 0.7rem + 0.9cqw, 1.6rem);
+    }
+    .chw-student-head p, .chw-empty, .chw-empty-inline {
+      font-size: var(--chw-meta);
+      font-weight: 550;
+      margin-top: 6px;
+    }
+    .chw-axis { font-size: 15px; font-weight: 750; font-family: ${FONT_STACK}; }
+    .chw-axis-sub { font-size: 13px; font-weight: 550; font-family: ${FONT_STACK}; }
+    .chw-bar-total { font-size: 15px; font-weight: 800; font-family: ${FONT_STACK}; }
+    .layout-portrait.students-3 .chw-axis { font-size: 17px; }
+    .layout-portrait.students-3 .chw-axis-sub { font-size: 14px; }
+    .layout-portrait.students-3 .chw-bar-total { font-size: 17px; }
+    .chw-legend-item { font-size: var(--chw-legend); font-weight: 550; }
+    .chw-swatch { width: 0.8em; height: 0.8em; border-radius: 4px; }
+    .chw-name-chip { font-size: 0.62em; font-weight: 750; padding: 2px 9px; }
+    .chw-student-tab { border-radius: 14px; padding: 10px 16px; }
+    .chw-student-tab > span:first-child { font-size: var(--chw-course); font-weight: 750; }
+    .chw-tab-counts { font-size: var(--chw-legend); font-weight: 550; }
+    .chw-course h4 {
+      font-size: var(--chw-course);
+      font-weight: 750;
+      letter-spacing: -0.005em;
+      margin-bottom: 8px;
+    }
+    .chw-course h4 .chw-swatch { width: 0.85em; height: 0.85em; }
+    .chw-row { border-radius: 12px; margin-bottom: 8px; border-left-width: 6px; }
+    .chw-row-btn {
+      grid-template-columns: minmax(7.5em, 26%) 1fr auto;
+      gap: 12px;
+      padding: clamp(10px, 0.9cqw, 16px) clamp(10px, 1cqw, 18px);
+      min-height: 48px;
+    }
+    .chw-due { font-size: var(--chw-due); font-weight: 750; line-height: 1.2; }
+    .chw-axis.is-today { fill: var(--primary-color, #0b6bcb); font-weight: 850; }
+    .chw-axis.is-past, .chw-axis-sub.is-past { opacity: 0.55; }
+    .chw-axis-sub.is-today { fill: var(--primary-color, #0b6bcb); font-weight: 750; }
+    .chw-axis-sub.is-compact { font-size: 15px; }
+    .layout-landscape.students-3 .chw-row-btn,
+    .layout-landscape.students-2 .chw-row-btn { grid-template-columns: minmax(0, 1fr) auto; }
+    .layout-landscape.students-3 .chw-due,
+    .layout-landscape.students-2 .chw-due { grid-column: 1 / -1; }
+    .layout-landscape.students-3 .chw-row-btn,
+    .layout-landscape.students-2 .chw-row-btn { row-gap: 2px; }
+    .chw-name {
+      font-size: var(--chw-row);
+      font-weight: 550;
+      white-space: normal;
+      display: -webkit-box;
+      -webkit-line-clamp: 2;
+      -webkit-box-orient: vertical;
+      line-height: 1.25;
+    }
+    .chw-points {
+      font-size: var(--chw-due);
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+    }
+    .chw-detail { font-size: var(--chw-meta); }
+    .chw-detail dd { font-weight: 700; }
+    .chw-dialog-bar h2 { font-size: clamp(1.4rem, 1rem + 1.2vw, 2.3rem); font-weight: 800; letter-spacing: -0.02em; }
+    .chw-dialog-day h3 { font-size: clamp(1.1rem, 0.9rem + 0.6vw, 1.6rem); font-weight: 750; }
+    .chw-dialog .chw-legend-item { font-size: clamp(0.95rem, 0.8rem + 0.4vw, 1.25rem); font-weight: 600; }
+    .chw-overlay-chart .chw-axis, .chw-overlay-chart .chw-bar-total { font-weight: 800; }
+    .chw-seg-label { font-weight: 650; font-family: ${FONT_STACK}; }
+    .chw-overlay-chart text { font-family: ${FONT_STACK}; }
+    .chw-chart text { font-family: ${FONT_STACK}; }
+
+    /* ---- Week navigation ---- */
+    .chw-week-nav {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      align-items: stretch;
+      gap: clamp(8px, 0.8cqw, 14px);
+      margin: 0 0 clamp(10px, 1cqw, 16px);
+    }
+    .chw-week-btn {
+      width: clamp(52px, 4.6cqw, 76px);
+      min-height: clamp(52px, 4.6cqw, 76px);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 16px;
+      border: 1px solid color-mix(in srgb, var(--primary-color, #0b6bcb) 35%, var(--chw-line));
+      background: color-mix(in srgb, var(--primary-color, #0b6bcb) 12%, var(--chw-bg));
+      color: var(--primary-color, #0b6bcb);
+      cursor: pointer;
+      padding: 0;
+    }
+    .chw-week-btn svg { width: 55%; height: 55%; }
+    .chw-week-btn:disabled {
+      opacity: 0.35;
+      cursor: default;
+      border-color: var(--chw-line);
+      background: color-mix(in srgb, var(--chw-text) 4%, var(--chw-bg));
+      color: var(--chw-muted);
+    }
+    .chw-week-btn:focus-visible, .chw-week-label:focus-visible, .chw-empty-week:focus-visible {
+      outline: 3px solid var(--primary-color, #0b6bcb);
+      outline-offset: 2px;
+    }
+    .chw-week-label {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 2px;
+      min-width: 0;
+      padding: 6px 12px;
+      border-radius: 16px;
+      border: 1px solid var(--chw-line);
+      background: color-mix(in srgb, var(--chw-text) 3.5%, var(--chw-bg));
+      color: inherit;
+      font-family: inherit;
+      cursor: pointer;
+    }
+    .chw-week-title {
+      font-size: clamp(1.25rem, 0.95rem + 0.95cqw, 2.1rem);
+      font-weight: 800;
+      letter-spacing: -0.02em;
+      line-height: 1.1;
+    }
+    .chw-week-range {
+      font-size: var(--chw-meta);
+      font-weight: 600;
+      color: var(--chw-muted);
+    }
+    .chw-week-nav.is-overlay {
+      margin: 0;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--chw-line);
+      grid-template-columns: auto minmax(0, 420px) auto;
+      justify-content: center;
+    }
+    .chw-week-nav.is-overlay .chw-week-btn { width: 52px; min-height: 52px; }
+    .chw-week-nav.is-overlay .chw-week-title { font-size: clamp(1.2rem, 1rem + 0.6vw, 1.7rem); }
+    .fit-viewport .chw-week-nav { flex: 0 0 auto; }
+
+    /* ---- 1.0.3 measured charts: pixel viewBox, so these font sizes are real pixels ---- */
+    svg.chw-chart.is-sized .chw-axis { font-size: var(--chw-axis-font, 20px); }
+    svg.chw-chart.is-sized .chw-axis-sub,
+    svg.chw-chart.is-sized .chw-axis-sub.is-compact { font-size: var(--chw-sub-font, 17px); }
+    svg.chw-chart.is-sized .chw-bar-total { font-size: var(--chw-total-font, 22px); }
+    .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week),
+    .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week) .chw-lists {
+      display: flex;
+      flex-direction: column;
+    }
+    .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week) .chw-lists { flex: 1 1 auto; }
+    .layout-portrait.fit-viewport .chw-list-card:has(.chw-empty-week) {
+      display: flex;
+      flex-direction: column;
+      flex: 1 1 auto;
+    }
+    .layout-portrait .chw-list-card .chw-empty-week { flex: 1 1 auto; justify-content: center; }
+    .layout-portrait .chw-empty-week { padding: clamp(24px, 3cqw, 48px) 16px; gap: 10px; }
+    .layout-portrait .chw-empty-text { font-size: var(--chw-name); }
+    .layout-portrait .chw-empty-next { font-size: var(--chw-course); }
+
+    /* ---- Empty week ---- */
+    .chw-empty-week {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      margin-top: 12px;
+      padding: clamp(18px, 2cqw, 32px) 16px;
+      border-radius: 16px;
+      border: 2px dashed color-mix(in srgb, var(--primary-color, #0b6bcb) 35%, var(--chw-line));
+      background: color-mix(in srgb, var(--primary-color, #0b6bcb) 6%, var(--chw-bg));
+      color: inherit;
+      font-family: inherit;
+      cursor: pointer;
+      text-align: center;
+    }
+    .chw-empty-week.is-static { cursor: default; }
+    .chw-empty-emoji {
+      width: 2.2em;
+      height: 2.2em;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 999px;
+      background: color-mix(in srgb, #009E73 18%, var(--chw-bg));
+      color: #007a5a;
+      font-size: var(--chw-name);
+      font-weight: 800;
+    }
+    .chw-empty-text { font-size: var(--chw-course); font-weight: 750; }
+    .chw-empty-next {
+      font-size: var(--chw-row);
+      font-weight: 700;
+      color: var(--primary-color, #0b6bcb);
+    }
+    .chw-empty-week.is-static .chw-empty-next { color: var(--chw-muted); font-weight: 600; }
+    @media (max-width: 820px) {
+      .chw-row-btn { grid-template-columns: 1fr auto; }
+      .chw-week-nav.is-overlay { grid-template-columns: auto minmax(0, 1fr) auto; }
+    }
   `;
 }
 
@@ -1096,7 +1512,7 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
           ${dividers.join("")}
           ${labels.join("")}
           ${totalLabel}
-          <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 26).toFixed(2)}" text-anchor="middle" class="chw-axis">${escapeHtml(day.label)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 26).toFixed(2)}" text-anchor="middle" class="chw-axis${day.isToday ? " is-today" : ""}">${escapeHtml(day.isToday ? "Today" : day.label)}</text>
           <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 8).toFixed(2)}" text-anchor="middle" class="chw-axis-sub">${escapeHtml(day.shortDate)}</text>
         </g>`;
     })
@@ -1128,6 +1544,7 @@ function renderOverlay(model, student, options) {
     ? `${day.label} · ${day.date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} · ${formatDayTotal(day.pointsTotal)} pts`
     : "Day details";
   const many = model.students.length > 1;
+  const weekModel = options.model || model;
   return `
     <div class="chw-overlay${options.openClass ? " is-open" : ""}">
       <div class="chw-backdrop" data-overlay-close="backdrop"></div>
@@ -1138,6 +1555,7 @@ function renderOverlay(model, student, options) {
           ${many ? `<button class="chw-icon-btn" type="button" data-overlay-step="1" aria-label="Next student">›</button>` : ""}
           <button class="chw-icon-btn" type="button" data-overlay-close="button" aria-label="Close enlarged chart">×</button>
         </div>
+        ${renderWeekNav(weekModel, "overlay")}
         <div class="chw-dialog-body">
           <div class="chw-dialog-chart">${renderOverlayChart(student, options.dayKey, options.chartSize)}</div>
           <div class="chw-dialog-day">
@@ -1153,6 +1571,7 @@ class CanvasHomeworkCard extends HTMLElement {
   constructor() {
     super();
     this.attachShadow({ mode: "open" });
+    ensureFontLoaded();
     this._config = null;
     this._hass = null;
     this._expandedId = null;
@@ -1167,9 +1586,12 @@ class CanvasHomeworkCard extends HTMLElement {
     this._swipeStartX = null;
     this._signature = "";
     this._layout = "landscape";
+    this._weekOffset = 0;
+    this._weekIdleTimer = null;
     this._onWindowKey = (event) => this._onOverlayKey(event);
     this._onResize = () => {
       if (this._overlayStudentId) this._refreshOverlayChart();
+      this._fitCharts();
     };
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     this.shadowRoot.addEventListener("keydown", (event) => this._onKeydown(event));
@@ -1184,6 +1606,7 @@ class CanvasHomeworkCard extends HTMLElement {
   disconnectedCallback() {
     window.removeEventListener("keydown", this._onWindowKey);
     window.removeEventListener("resize", this._onResize);
+    this._clearWeekIdle();
     this._clearIdle();
     this._clearCloseTimer();
   }
@@ -1213,6 +1636,32 @@ class CanvasHomeworkCard extends HTMLElement {
     this._idleTimer = window.setTimeout(() => this.closeOverlay(), this._idleMs());
   }
 
+  _clearWeekIdle() {
+    if (this._weekIdleTimer) {
+      window.clearTimeout(this._weekIdleTimer);
+      this._weekIdleTimer = null;
+    }
+  }
+
+  _bumpWeekIdle() {
+    // Kiosk friendly: after 2 minutes without interaction, go back to the current week.
+    this._clearWeekIdle();
+    if (!this._weekOffset) return;
+    this._weekIdleTimer = window.setTimeout(() => this.setWeek(0), 120000);
+  }
+
+  setWeek(offset) {
+    const next = Math.max(0, Number(offset) || 0);
+    this._weekOffset = next;
+    this._expandedId = null;
+    this._overlayDayKey = null;
+    this._overlayExpandedId = null;
+    this._signature = "";
+    this._render();
+    this._bumpWeekIdle();
+    if (this._overlayStudentId) this._bumpIdle();
+  }
+
   _overlayStudent(model) {
     return model.students.find((student) => String(student.id) === String(this._overlayStudentId)) || null;
   }
@@ -1229,12 +1678,14 @@ class CanvasHomeworkCard extends HTMLElement {
     this._bumpIdle();
   }
 
-  selectOverlayDay(dayKey) {
-    if (dayKey === "today" && this._hass && this._config) {
-      const model = normalizeModel(this._hass, this._config, this._now());
-      dayKey = model.students[0]?.days?.[0]?.key || dayKey;
+  selectOverlayDay(requestedDayKey) {
+    let key = requestedDayKey;
+    if (key === "today" && this._hass && this._config) {
+      const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
+      const todayKey = dayKey(model.today);
+      key = model.students[0]?.days?.some((day) => day.key === todayKey) ? todayKey : model.students[0]?.days?.[0]?.key || key;
     }
-    this._overlayDayKey = dayKey;
+    this._overlayDayKey = key;
     this._overlayExpandedId = null;
     this._signature = "";
     this._render();
@@ -1269,7 +1720,7 @@ class CanvasHomeworkCard extends HTMLElement {
 
   _stepOverlayStudent(step) {
     if (!this._hass || !this._config || !this._overlayStudentId) return;
-    const model = normalizeModel(this._hass, this._config, this._now());
+    const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
     if (model.students.length < 2) return;
     const index = model.students.findIndex((student) => String(student.id) === String(this._overlayStudentId));
     const next = model.students[(index + step + model.students.length) % model.students.length];
@@ -1383,6 +1834,75 @@ class CanvasHomeworkCard extends HTMLElement {
     this._render();
   }
 
+  /**
+   * Size the week charts to the space the card actually has.
+   *  - Portrait kiosk: charts get a generous share of the tall screen, and grow into
+   *    whatever the (short) assignment list leaves unused.
+   *  - Landscape kiosk with one student: the chart is capped so several list rows stay visible.
+   * Measures once, stores the pixel size, and re-renders only when it changed.
+   */
+  _fitCharts() {
+    const svgs = [...this.shadowRoot.querySelectorAll("svg.chw-chart")];
+    if (!svgs.length) return;
+    const shell = this.shadowRoot.querySelector(".chw-shell");
+    if (!shell) return;
+    const count = svgs.length;
+    const fit = shell.classList.contains("fit-viewport");
+    const portrait = this._layout === "portrait";
+    const rects = svgs.map((svg) => svg.getBoundingClientRect());
+    const w = Math.round(Math.min(...rects.map((r) => r.width)));
+    if (!(w > 60)) return;
+    const curH = rects[0].height;
+    const shellH = shell.clientHeight;
+    let h;
+    let font;
+    if (portrait) {
+      font = count >= 3 ? 22 : count === 2 ? 27 : 30;
+      // Base: noticeably taller than the old fixed charts, scaled to the column width.
+      const ratio = count >= 3 ? 1.05 : count === 2 ? 0.72 : 0.42;
+      const minH = Math.max(150, w * (count >= 3 ? 0.8 : count === 2 ? 0.55 : 0.32));
+      if (fit && shellH > 400) {
+        // Start from the height on screen now and take (or give back) the free space
+        // under the assignment list, so a short list means taller charts.
+        h = Math.max(curH, Math.min(w * ratio, shellH * 0.3));
+        const listScroll = this.shadowRoot.querySelector(".chw-list-scroll");
+        const lists = listScroll ? listScroll.querySelector(".chw-lists") : null;
+        if (listScroll && lists) {
+          const cards = [...lists.children];
+            const contentBottom = cards.length ? Math.max(...cards.map((c) => c.getBoundingClientRect().bottom)) : lists.getBoundingClientRect().top;
+            const spare = listScroll.getBoundingClientRect().bottom - contentBottom - 4;
+          if (spare > 8) h += spare - 6;
+          else if (spare < -8 && listScroll.scrollHeight > listScroll.clientHeight + 8) {
+            // Long list: give space back, but keep room for several rows.
+            h += spare + 6;
+          }
+        }
+        h = Math.max(minH, Math.min(h, shellH * 0.52));
+      } else {
+        h = w * ratio;
+      }
+    } else {
+      font = count === 1 ? 28 : count === 2 ? 24 : 21;
+      h = curH;
+      if (fit && count === 1 && shellH > 300) {
+        const rows = [...this.shadowRoot.querySelectorAll(".chw-row")];
+        const rowH = rows.length ? rows[0].getBoundingClientRect().height : 48;
+        const reserve = rowH * 4.5 + 150;
+        const card = svgs[0].closest(".chw-chart-card");
+        const chrome = card ? card.getBoundingClientRect().height - curH : 120;
+        const chartsTop = svgs[0].closest(".chw-charts").getBoundingClientRect().top - shell.getBoundingClientRect().top;
+        const cap = shellH - chartsTop - chrome - reserve;
+        h = Math.max(Math.min(curH, 240), Math.min(curH, cap));
+      }
+    }
+    const next = { w, h: Math.round(h), font: Math.round(font) };
+    const prev = this._chartPx;
+    if (prev && Math.abs(prev.w - next.w) < 3 && Math.abs(prev.h - next.h) < 3 && prev.font === next.font) return;
+    this._chartPx = next;
+    this._signature = "";
+    this._render();
+  }
+
   _fitViewport() {
     if (this._config?.fit_viewport === true) return true;
     if (this._config?.fit_viewport === false) return false;
@@ -1402,7 +1922,6 @@ class CanvasHomeworkCard extends HTMLElement {
     }
     this._config = {
       title: "Canvas Homework",
-      look_ahead_days: 7,
       overdue_cutoff_days: 5,
       course_sort_order: "due_date",
       ...config,
@@ -1434,7 +1953,6 @@ class CanvasHomeworkCard extends HTMLElement {
   static getStubConfig() {
     return {
       title: "Canvas Homework",
-      look_ahead_days: 7,
       overdue_cutoff_days: 5,
       course_sort_order: "due_date",
       entities: [
@@ -1457,6 +1975,27 @@ class CanvasHomeworkCard extends HTMLElement {
   }
 
   _onClick(event) {
+    const weekStep = event.target.closest("[data-week-step]");
+    if (weekStep) {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!weekStep.disabled) this.setWeek(this._weekOffset + Number(weekStep.getAttribute("data-week-step")));
+      return;
+    }
+    if (event.target.closest("[data-week-reset]")) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setWeek(0);
+      return;
+    }
+    const weekJump = event.target.closest("[data-week-jump]");
+    if (weekJump) {
+      event.preventDefault();
+      event.stopPropagation();
+      this.setWeek(Number(weekJump.getAttribute("data-week-jump")));
+      return;
+    }
+    if (this._weekOffset) this._bumpWeekIdle();
     const expandButton = event.target.closest("[data-expand-student]");
     if (expandButton) {
       event.preventDefault();
@@ -1528,7 +2067,8 @@ class CanvasHomeworkCard extends HTMLElement {
       return;
     }
 
-    const model = normalizeModel(this._hass, this._config, this._now());
+    const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
+    if (model.weekOffset !== this._weekOffset) this._weekOffset = model.weekOffset;
     const selectionEnabled = this._selectionEnabled(model.students.length);
     const selectedStudent = selectionEnabled ? this._resolveSelectedStudent(model.students) : null;
     const fitViewport = this._fitViewport();
@@ -1542,6 +2082,8 @@ class CanvasHomeworkCard extends HTMLElement {
       overlayDay: this._overlayDayKey,
       overlayExpanded: this._overlayExpandedId,
       viewport: this._config.viewport_height || null,
+      week: model.weekOffset,
+      chartPx: this._chartPx || null,
       students: model.students.map((student) => ({
         id: student.id,
         days: student.days.map((day) => day.segments.map((segment) => segment.id)),
@@ -1576,23 +2118,26 @@ class CanvasHomeworkCard extends HTMLElement {
     const listStudents = selectionEnabled && selectedStudent ? [selectedStudent] : model.students;
     const body = model.students.length
       ? `
+        ${renderWeekNav(model)}
         <div class="chw-charts">${model.students
           .map((student) =>
             renderChart(student, this._layout, {
               compact: compactCharts,
               spacious: spaciousCharts,
               selectable: selectionEnabled,
+              futureWeek: model.weekOffset > 0,
+              px: this._chartPx || null,
               selected: selectionEnabled && selectedStudent && String(student.id) === String(selectedStudent.id),
             })
           )
           .join("")}</div>
-        ${selectionEnabled ? renderStudentTabs(model.students, selectedStudent.id) : ""}
+        ${selectionEnabled ? renderStudentTabs(model.students, selectedStudent.id, model.weekOffset > 0) : ""}
         <div class="${fitViewport ? "chw-list-scroll" : "chw-lists"}">${
           fitViewport
             ? `<div class="chw-lists">${listStudents
-                .map((student) => renderStudentList(student, model.today, this._expandedId))
+                .map((student) => renderStudentList(student, model.today, this._expandedId, model))
                 .join("")}</div>`
-            : listStudents.map((student) => renderStudentList(student, model.today, this._expandedId)).join("")
+            : listStudents.map((student) => renderStudentList(student, model.today, this._expandedId, model)).join("")
         }</div>`
       : `<p class="chw-empty">No Canvas students found. Check the integration sensors.</p>`;
 
@@ -1603,6 +2148,7 @@ class CanvasHomeworkCard extends HTMLElement {
           expandedId: this._overlayExpandedId,
           openClass: this._overlayShown && !this._overlayAnimateIn,
           chartSize: this._overlayChartSizeHint || undefined,
+          model,
         })
       : "";
 
@@ -1621,6 +2167,20 @@ class CanvasHomeworkCard extends HTMLElement {
       ${overlayHtml}`;
     const scroll = this.shadowRoot.querySelector(".chw-list-scroll");
     if (scroll) scroll.scrollTop = previousScroll;
+    this._fitCharts();
+    if (!this._fitRetryQueued) {
+      this._fitRetryQueued = true;
+      const retry = () => {
+        this._fitRetryQueued = false;
+        if (this.isConnected) this._fitCharts();
+      };
+      requestAnimationFrame(() => requestAnimationFrame(retry));
+      try {
+        document.fonts?.ready?.then(() => requestAnimationFrame(retry));
+      } catch {
+        // Font loading events are optional.
+      }
+    }
     this._afterOverlayRender();
   }
 
@@ -1680,7 +2240,7 @@ class CanvasHomeworkCard extends HTMLElement {
       const svg = panel.querySelector(".chw-overlay-chart");
       if (svg && Number(svg.getAttribute("height")) === size.height) return;
     }
-    const model = normalizeModel(this._hass, this._config, this._now());
+    const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
     const student = this._overlayStudent(model);
     if (!student) return;
     const activeDay = this.shadowRoot.activeElement?.getAttribute?.("data-day-key");
@@ -1738,38 +2298,35 @@ class CanvasHomeworkCardEditor extends HTMLElement {
         .hint { color: var(--secondary-text-color, #666); font-size: 0.8rem; margin: 0; }
       </style>
       <div class="editor">
-        <label>Title
+        <label>Card title
           <input data-key="title" type="text" value="${escapeHtml(config.title ?? "Canvas Homework")}">
+          <span class="hint">Leave blank to hide the title.</span>
         </label>
-        <label>Look-ahead days
-          <input data-key="look_ahead_days" type="number" min="1" max="21" value="${escapeHtml(config.look_ahead_days ?? 7)}">
-        </label>
-        <label>Overdue cutoff days
-          <input data-key="overdue_cutoff_days" type="number" min="0" max="30" value="${escapeHtml(config.overdue_cutoff_days ?? 5)}">
-        </label>
-        <label>Course sort
+        <label>Order classes by
           <select data-key="course_sort_order">
-            <option value="due_date" ${config.course_sort_order !== "alphabetical" ? "selected" : ""}>Due date</option>
-            <option value="alphabetical" ${config.course_sort_order === "alphabetical" ? "selected" : ""}>Alphabetical</option>
+            <option value="due_date" ${config.course_sort_order !== "alphabetical" ? "selected" : ""}>Next due date</option>
+            <option value="alphabetical" ${config.course_sort_order === "alphabetical" ? "selected" : ""}>Class name (A to Z)</option>
           </select>
         </label>
-        <label>Student selection
+        <label>Show one student's list at a time
           <select data-key="student_select">
-            <option value="" ${config.student_select == null ? "selected" : ""}>Card default</option>
-            <option value="true" ${config.student_select === true ? "selected" : ""}>On</option>
-            <option value="false" ${config.student_select === false ? "selected" : ""}>Off</option>
+            <option value="" ${config.student_select == null ? "selected" : ""}>Automatic (portrait: yes, landscape: no)</option>
+            <option value="true" ${config.student_select === true ? "selected" : ""}>Yes, tap a chart to switch students</option>
+            <option value="false" ${config.student_select === false ? "selected" : ""}>No, show every student</option>
           </select>
         </label>
-        <label>Default student
+        <label>Student shown first
           <input data-key="default_student" type="text" value="${escapeHtml(config.default_student ?? "")}" placeholder="First student">
+          <span class="hint">Type a student's name as it appears on the card. Leave blank for the first student.</span>
         </label>
-        <label>Viewport height
-          <input data-key="viewport_height" type="text" value="${escapeHtml(config.viewport_height ?? "")}" placeholder="100dvh">
+        <label>Show overdue work from the past … days
+          <input data-key="overdue_cutoff_days" type="number" min="0" max="30" value="${escapeHtml(config.overdue_cutoff_days ?? 5)}">
+          <span class="hint">Only used when the integration shows every past-due item as overdue.</span>
         </label>
-        <label>Overlay idle timeout (seconds)
+        <label>Close the enlarged chart after … seconds without a tap
           <input data-key="overlay_idle_seconds" type="number" min="5" max="600" value="${escapeHtml(config.overlay_idle_seconds ?? 60)}">
         </label>
-        <p class="hint">Portrait cards select one student and scroll the list inside the viewport. Landscape keeps one column per student unless student selection is on. The chart always covers today through the next 7 days.</p>
+        <p class="hint">How many days ahead to load is set once in the integration's options (Settings → Devices &amp; services → Canvas Homework Plus → Configure). Use the arrows on the card to move between weeks. The card sizes itself to the screen automatically.</p>
       </div>`;
     this.shadowRoot.querySelectorAll("[data-key]").forEach((input) => {
       input.addEventListener("change", () => this._changed(input));
@@ -1779,14 +2336,14 @@ class CanvasHomeworkCardEditor extends HTMLElement {
   _changed(input) {
     const key = input.getAttribute("data-key");
     let value = input.value;
-    if (key === "look_ahead_days" || key === "overdue_cutoff_days" || key === "overlay_idle_seconds") {
+    if (key === "overdue_cutoff_days" || key === "overlay_idle_seconds") {
       value = Number(value);
       if (!Number.isFinite(value)) return;
     }
     if (key === "student_select") {
       value = value === "" ? undefined : value === "true";
     }
-    if ((key === "default_student" || key === "viewport_height") && value === "") {
+    if (key === "default_student" && value === "") {
       value = undefined;
     }
     const config = { ...this._config, [key]: value };

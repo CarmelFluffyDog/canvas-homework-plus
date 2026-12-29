@@ -35,6 +35,7 @@ from .const import (
     CONF_STUDENTS,
     CONF_TRACK_SELF,
     DEFAULT_DAYS_AHEAD,
+    MAX_DAYS_AHEAD,
     DEFAULT_OVERDUE_MODE,
     DEFAULT_REFRESH_MINUTES,
     DEFAULT_SHOW_COMPLETED,
@@ -201,7 +202,7 @@ class HomeworkPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     CONF_REFRESH_MINUTES: bounded_int(
                         user_input, CONF_REFRESH_MINUTES, DEFAULT_REFRESH_MINUTES, 5, 180
                     ),
-                    CONF_DAYS_AHEAD: bounded_int(user_input, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 21),
+                    CONF_DAYS_AHEAD: bounded_int(user_input, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 60),
                     CONF_SHOW_COMPLETED: bool(user_input.get(CONF_SHOW_COMPLETED, DEFAULT_SHOW_COMPLETED)),
                     CONF_OVERDUE_MODE: overdue_mode(user_input),
                     CONF_HIDDEN_COURSES: [],
@@ -217,7 +218,7 @@ class HomeworkPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         vol.Coerce(int), vol.Range(min=5, max=180)
                     ),
                     vol.Required(CONF_DAYS_AHEAD, default=DEFAULT_DAYS_AHEAD): vol.All(
-                        vol.Coerce(int), vol.Range(min=1, max=21)
+                        vol.Coerce(int), vol.Range(min=1, max=60)
                     ),
                     vol.Required(CONF_SHOW_COMPLETED, default=DEFAULT_SHOW_COMPLETED): BooleanSelector(),
                     vol.Required(CONF_OVERDUE_MODE, default=DEFAULT_OVERDUE_MODE): _overdue_selector(
@@ -308,7 +309,7 @@ class HomeworkPlusOptionsFlow(config_entries.OptionsFlow):
                 CONF_REFRESH_MINUTES: bounded_int(
                     user_input, CONF_REFRESH_MINUTES, DEFAULT_REFRESH_MINUTES, 5, 180
                 ),
-                CONF_DAYS_AHEAD: bounded_int(user_input, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 21),
+                CONF_DAYS_AHEAD: bounded_int(user_input, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 60),
                 CONF_SHOW_COMPLETED: bool(user_input.get(CONF_SHOW_COMPLETED, DEFAULT_SHOW_COMPLETED)),
                 CONF_OVERDUE_MODE: overdue_mode(user_input),
             }
@@ -324,8 +325,8 @@ class HomeworkPlusOptionsFlow(config_entries.OptionsFlow):
                     ): vol.All(vol.Coerce(int), vol.Range(min=5, max=180)),
                     vol.Required(
                         CONF_DAYS_AHEAD,
-                        default=bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 21),
-                    ): vol.All(vol.Coerce(int), vol.Range(min=1, max=21)),
+                        default=bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, 60),
+                    ): vol.All(vol.Coerce(int), vol.Range(min=1, max=60)),
                     vol.Required(
                         CONF_SHOW_COMPLETED,
                         default=bool(options.get(CONF_SHOW_COMPLETED, DEFAULT_SHOW_COMPLETED)),

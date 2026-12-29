@@ -7,7 +7,7 @@ This integration was written against the public [Canvas REST API](https://canvas
 ## Features
 
 - Two Lovelace cards: **Canvas Homework Landscape** for wide dashboards and **Canvas Homework Portrait** for vertical kiosks
-- Weekly stacked bar chart of homework points, colored by class
+- Weekly stacked bar chart of homework points, colored by class, with arrows to look ahead week by week
 - Assignment list grouped by student, then class, with due-today, due-tomorrow, overdue, and missing styling
 - Expand a row for the description, points, due time, submission status, and Canvas link
 - Sensors for students, courses, assignments, and submissions
@@ -77,7 +77,6 @@ Landscape example:
 ```yaml
 type: custom:canvas-homework-landscape
 title: Canvas Homework
-look_ahead_days: 7
 overdue_cutoff_days: 5
 course_sort_order: due_date
 entities:
@@ -92,7 +91,6 @@ Portrait kiosk example:
 ```yaml
 type: custom:canvas-homework-portrait
 title: Homework this week
-look_ahead_days: 7
 overdue_cutoff_days: 5
 course_sort_order: due_date
 ```
@@ -102,7 +100,6 @@ course_sort_order: due_date
 | Option | Default | Description |
 |--------|---------|-------------|
 | `title` | `Canvas Homework` | Card header. Set to `""` to hide the title. |
-| `look_ahead_days` | `7` | How many days ahead the assignment list includes. |
 | `overdue_cutoff_days` | `5` | How many days back the list still shows overdue work when the integration is set to show every past-due item. |
 | `overdue_mode` | from the integration | Optional card override: `due_date`, `missing`, or `hidden`. |
 | `course_sort_order` | `due_date` | `due_date` or `alphabetical`. |
@@ -111,10 +108,35 @@ course_sort_order: due_date
 | `student_select` | portrait on, landscape off | When on, tapping a chart or student chip shows only that student's list. |
 | `default_student` | first student | Student id or name selected when nothing is stored for this session. |
 | `fit_viewport` | portrait on, landscape off | Keep the card within the viewport and scroll the assignment list internally. |
-| `viewport_height` | `100dvh` | CSS height used when the card fits the viewport, for example `100dvh` or `1920`. |
 | `overlay_idle_seconds` | `60` | Close the enlarged chart overlay after this many idle seconds. |
 
-The chart always covers today through the next 7 days (8 bars). Each day shows a point total above the stacked bar. Thin dividers separate assignments, including two assignments from the same class. Each assignment is a segment sized by `points_possible`. Assignments with no points use a small minimum segment. Class colors stay distinct within each student.
+Each chart shows one Monday–Sunday week (7 bars). Each day shows a point total above the stacked bar. Each day shows a point total above the stacked bar. Thin dividers separate assignments, including two assignments from the same class. Each assignment is a segment sized by `points_possible`. Assignments with no points use a small minimum segment. Class colors stay distinct within each student.
+
+### Week navigation
+
+The integration loads **30 days ahead** by default. You can change that in **Settings → Devices & services → Canvas Homework Plus → Configure** ("Days ahead to load"), up to 60 days. The cards follow that setting, so you only choose it once.
+
+Each card shows one week at a time, Monday through Sunday:
+
+- Use the **‹** and **›** arrows above the charts to move to the previous or next week. The right arrow stops at the last week that was loaded.
+- The label between the arrows says **This week**, **Next week**, or the dates for later weeks.
+- The assignment list follows the week you are viewing. Overdue and missing work only appears on the current week.
+- Tap the week label to jump back to the current week. If nobody touches the card for 2 minutes, it also returns to the current week, so a kiosk never stays parked on a future week.
+- If a week has nothing due, the list says "Nothing due …" and, when later work exists, "Next: <date> →". Tap that to jump to the week where the next assignment is due.
+- The enlarged chart overlay has the same week arrows.
+
+### Look and type
+
+The cards use the **Lexend** typeface, bundled with the integration (SIL Open Font License 1.1), with larger, heavier text that scales with the card width. On a portrait kiosk the charts grow to fill the screen height, and they grow further when the list is short. Charts are sized in real pixels, so day labels stay readable from across the room.
+
+### Advanced YAML options
+
+These are optional and only set in YAML. They are not shown in the visual editor.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `look_ahead_days` | from the integration (30) | Overrides how many days ahead this one card can show. Normally leave it unset so the card follows the integration's "Days ahead to load" option. |
+| `viewport_height` | full screen height | Overrides the height of a card that fits the screen, for example `90vh` or `1200px`. Normally the card fills the screen on its own. |
 
 The cards read the overdue setting from the assignment sensor. When overdue work is hidden, past-due rows and overdue styling stay off the list and the charts. When the setting is missing-only, a past-due item appears only if Canvas marked the submission missing.
 

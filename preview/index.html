@@ -89,17 +89,37 @@
       card.setConfig({
         type: `custom:${tag}`,
         title: layout === "portrait" ? "Homework this week" : "Canvas Homework",
-        look_ahead_days: 7,
         overdue_cutoff_days: 5,
         course_sort_order: "due_date",
         fit_viewport: params.get("shot") === "1" ? true : undefined,
         viewport_height: layout === "portrait" || params.get("shot") === "1" ? "100dvh" : undefined,
       });
-      const hass = buildHass({ studentCount, overdueMode });
+      const daysAhead = Number(params.get("days") || 30);
+      const hass = buildHass({ studentCount, overdueMode, daysAhead });
       card.hass = hass;
       document.getElementById("card-root").appendChild(card);
 
       const students = hass.states["sensor.canvas_students"].attributes.student;
+      const week = Number(params.get("week") || 0);
+      for (let i = 0; i < week; i += 1) {
+        card.shadowRoot.querySelector('.chw-week-nav [data-week-step="1"]')?.click();
+      }
+
+      if (params.get("editor") === "1") {
+        const editor = document.createElement("canvas-homework-card-editor");
+        editor.setConfig({ type: `custom:${tag}`, title: layout === "portrait" ? "Homework this week" : "Canvas Homework" });
+        editor.hass = hass;
+        card.remove();
+        const wrap = document.createElement("div");
+        wrap.className = "editor-preview";
+        wrap.innerHTML = `<h2 style="font: 600 20px Roboto, sans-serif; margin: 0 0 12px">${layout === "portrait" ? "Canvas Homework Portrait" : "Canvas Homework Landscape"}</h2>`;
+        wrap.appendChild(editor);
+        document.getElementById("card-root").appendChild(wrap);
+        document.body.classList.remove("kiosk");
+        document.body.style.maxWidth = "640px";
+        document.body.style.margin = "0 auto";
+      }
+
       if (select) {
         const index = Math.max(1, Number(select)) - 1;
         const chosen = students[index] || students[0];
