@@ -285,6 +285,84 @@ async function main() {
       }
     }
 
+    // Expanding an assignment on a scrolling dashboard must not jump back to the top.
+    {
+      const url = `http://127.0.0.1:${PAGE_PORT}/preview/index.html?card=landscape&students=2&theme=light`;
+      await open(cdp, url, 1280, 800);
+      const setup = await evaluate(
+        cdp,
+        `(async () => {
+          const card = document.querySelector("canvas-homework-landscape");
+          const rows = [...card.shadowRoot.querySelectorAll(".chw-row-btn")];
+          let target = rows[Math.max(0, rows.length - 3)];
+          // Scroll restoration after navigation can snap the page back to the top
+          // a moment after the first scroll, so scroll again until it stays put.
+          for (let i = 0; i < 20; i += 1) {
+            const fresh = [...card.shadowRoot.querySelectorAll(".chw-row-btn")];
+            target = fresh.find((row) => row.getAttribute("data-assignment-id") === target.getAttribute("data-assignment-id")) || fresh[Math.max(0, fresh.length - 3)];
+            target.scrollIntoView({ block: "center" });
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            const a = window.scrollY;
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            const box = target.getBoundingClientRect();
+            if (a > 40 && window.scrollY === a && box.width > 0 && box.height > 0) break;
+          }
+          const rect = target.getBoundingClientRect();
+          return {
+            rows: rows.length,
+            id: target.getAttribute("data-assignment-id"),
+            scroll: window.scrollY,
+            pageHeight: document.documentElement.scrollHeight,
+            x: rect.left + rect.width / 2,
+            y: rect.top + rect.height / 2,
+          };
+        })()`
+      );
+      if (setup.rows < 4) throw new Error("scroll check: not enough assignment rows");
+      if (setup.scroll < 40) throw new Error("scroll check: page did not scroll down, offset " + setup.scroll);
+      if (setup.y < 0 || setup.y > 800) throw new Error("scroll check: target row is not visible");
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: setup.x, y: setup.y, button: "left", clickCount: 1 });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: setup.x, y: setup.y, button: "left", clickCount: 1 });
+      await sleep(400);
+      const read = `(() => {
+        const card = document.querySelector("canvas-homework-landscape");
+        const btn = card.shadowRoot.querySelector('[data-assignment-id="' + CSS.escape(${JSON.stringify(setup.id)}) + '"]');
+        const row = btn && btn.closest(".chw-row");
+        return {
+          scroll: window.scrollY,
+          expanded: btn ? btn.getAttribute("aria-expanded") : null,
+          open: !!(row && row.classList.contains("is-open")),
+          detail: !!(row && row.querySelector(".chw-detail")),
+        };
+      })()`;
+      const afterClick = await evaluate(cdp, read);
+      if (Math.abs(afterClick.scroll - setup.scroll) > 5) {
+        throw new Error(`scroll check: expanding moved the page from ${setup.scroll} to ${afterClick.scroll}`);
+      }
+      if (afterClick.expanded !== "true" || !afterClick.open || !afterClick.detail) {
+        throw new Error("scroll check: clicked row did not expand: " + JSON.stringify(afterClick));
+      }
+      await evaluate(
+        cdp,
+        `(() => {
+          const card = document.querySelector("canvas-homework-landscape");
+          card.hass = { ...card.hass, canvasPreviewTick: Date.now() };
+          return true;
+        })()`
+      );
+      await sleep(400);
+      const afterHass = await evaluate(cdp, read);
+      if (Math.abs(afterHass.scroll - setup.scroll) > 5) {
+        throw new Error(`scroll check: hass update moved the page from ${setup.scroll} to ${afterHass.scroll}`);
+      }
+      if (afterHass.expanded !== "true" || !afterHass.open || !afterHass.detail) {
+        throw new Error("scroll check: hass update collapsed the expanded row: " + JSON.stringify(afterHass));
+      }
+      console.log(
+        "checked expand keeps scroll: before " + setup.scroll + ", after click " + afterClick.scroll + ", after hass " + afterHass.scroll
+      );
+    }
+
     for (const shot of CONFIG_SHOTS) {
       await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
       const step = await evaluate(cdp, "window.__PREVIEW_STEP");

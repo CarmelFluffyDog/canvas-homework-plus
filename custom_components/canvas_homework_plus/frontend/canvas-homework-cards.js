@@ -795,8 +795,6 @@ function renderAssignment(assignment, today, expandedId) {
   const link = assignment.html_url
     ? `<a class="chw-link" href="${escapeHtml(assignment.html_url)}" target="_blank" rel="noopener noreferrer">Open in Canvas</a>`
     : "";
-  const description = snippet(assignment.description) || "No description provided.";
-
   return `
     <article class="chw-row tone-${tone}${expanded ? " is-open" : ""}">
       <button class="chw-row-btn" type="button" data-assignment-id="${escapeHtml(assignment.row_key ?? assignment.id)}" aria-expanded="${expanded ? "true" : "false"}">
@@ -804,9 +802,23 @@ function renderAssignment(assignment, today, expandedId) {
         <span class="chw-name">${escapeHtml(assignment.name || "Assignment")}</span>
         <span class="chw-points">${escapeHtml(formatPoints(assignment))}</span>
       </button>
-      ${
-        expanded
-          ? `<div class="chw-detail">
+      ${expanded ? renderAssignmentDetail(assignment) : ""}
+    </article>`;
+}
+
+function renderAssignmentDetail(assignment) {
+  const status = assignment.missing
+    ? "Missing"
+    : assignment.submission_status === "submitted" || assignment.submission_status === "graded"
+      ? "Submitted"
+      : assignment.late
+        ? "Late"
+        : "Not submitted";
+  const link = assignment.html_url
+    ? `<a class="chw-link" href="${escapeHtml(assignment.html_url)}" target="_blank" rel="noopener noreferrer">Open in Canvas</a>`
+    : "";
+  const description = snippet(assignment.description) || "No description provided.";
+  return `<div class="chw-detail">
               <p>${escapeHtml(description)}</p>
               <dl>
                 <div><dt>Points</dt><dd>${escapeHtml(formatPoints(assignment))}</dd></div>
@@ -814,10 +826,7 @@ function renderAssignment(assignment, today, expandedId) {
                 <div><dt>Status</dt><dd>${escapeHtml(status)}</dd></div>
               </dl>
               ${link}
-            </div>`
-          : ""
-      }
-    </article>`;
+            </div>`;
 }
 
 function renderWeekNav(model, placement = "card") {
@@ -1857,10 +1866,10 @@ class CanvasHomeworkCard extends HTMLElement {
     const active = this.shadowRoot.activeElement;
     if (event.shiftKey && active === first) {
       event.preventDefault();
-      last.focus();
+      last.focus({ preventScroll: true });
     } else if (!event.shiftKey && active === last) {
       event.preventDefault();
-      first.focus();
+      first.focus({ preventScroll: true });
     }
   }
 
@@ -2128,8 +2137,7 @@ class CanvasHomeworkCard extends HTMLElement {
       if (overlayAssignment) {
         const id = overlayAssignment.getAttribute("data-assignment-id");
         this._overlayExpandedId = String(this._overlayExpandedId) === String(id) ? null : id;
-        this._signature = "";
-        this._render();
+        this._toggleAssignmentInPlace(overlayAssignment, true);
         this._bumpIdle();
       }
       return;
@@ -2143,8 +2151,7 @@ class CanvasHomeworkCard extends HTMLElement {
     if (!button) return;
     const id = button.getAttribute("data-assignment-id");
     this._expandedId = String(this._expandedId) === String(id) ? null : id;
-    this._signature = "";
-    this._render();
+    this._toggleAssignmentInPlace(button, false);
   }
 
   _onKeydown(event) {
@@ -2162,23 +2169,97 @@ class CanvasHomeworkCard extends HTMLElement {
 
   expandAssignment(assignmentId) {
     this._expandedId = assignmentId == null ? null : String(assignmentId);
+    const button = assignmentId == null
+      ? null
+      : [...this.shadowRoot.querySelectorAll(".chw-lists [data-assignment-id], .chw-list-scroll [data-assignment-id]")].find(
+          (node) => String(node.getAttribute("data-assignment-id")) === String(assignmentId)
+        );
+    if (button || assignmentId == null) {
+      this._toggleAssignmentInPlace(button, false);
+      return;
+    }
     this._signature = "";
     this._render();
   }
 
-  _render() {
-    if (!this._config || !this.shadowRoot) return;
-    if (!this._hass) {
-      this.shadowRoot.innerHTML = `<style>${cardStyles(this._layout)}</style><div class="chw-shell"><p class="chw-empty">Waiting for Home Assistant…</p></div>`;
+  /**
+   * Open or close one assignment's details without rebuilding the card.
+   * Replacing the shadow root destroys the tapped button; when that focused
+   * element disappears, browsers (and Home Assistant's scroll container) can
+   * jump the dashboard back to the top. Toggling the row in place keeps the
+   * button, the focus, and the scroll position.
+   */
+  _toggleAssignmentInPlace(button, overlay) {
+    const expandedId = overlay ? this._overlayExpandedId : this._expandedId;
+    const scope = overlay
+      ? this.shadowRoot.querySelector(".chw-overlay")
+      : this.shadowRoot.querySelector(".chw-lists, .chw-list-scroll") || this.shadowRoot;
+    if (!scope || !this._hass || !this._config) {
+      this._signature = "";
+      this._render();
       return;
     }
+    const saved = this._captureScroll();
+    const rows = [...scope.querySelectorAll(".chw-row")].filter((row) =>
+      overlay ? true : !row.closest(".chw-overlay")
+    );
+    for (const row of rows) {
+      if (!row.classList.contains("is-open")) continue;
+      row.classList.remove("is-open");
+      row.querySelector(":scope > .chw-detail")?.remove();
+      row.querySelector(".chw-row-btn")?.setAttribute("aria-expanded", "false");
+    }
+    if (expandedId != null) {
+      const target = rows
+        .map((row) => row.querySelector(".chw-row-btn"))
+        .find((node) => {
+          if (!node) return false;
+          const bid = String(node.getAttribute("data-assignment-id"));
+          const wanted = String(expandedId);
+          return bid === wanted || bid.endsWith(":" + wanted);
+        });
+      const found = target ? this._findAssignment(target.getAttribute("data-assignment-id")) : null;
+      if (!target || !found) {
+        this._signature = "";
+        this._render();
+        this._restoreScroll(saved);
+        return;
+      }
+      const row = target.closest(".chw-row");
+      row.classList.add("is-open");
+      target.setAttribute("aria-expanded", "true");
+      row.insertAdjacentHTML("beforeend", renderAssignmentDetail(found));
+    }
+    this._rememberSignature();
+    const focusTarget = button && button.isConnected ? button : null;
+    if (focusTarget && this.shadowRoot.activeElement !== focusTarget) {
+      focusTarget.focus({ preventScroll: true });
+    }
+    this._restoreScroll(saved);
+    requestAnimationFrame(() => this._restoreScroll(saved));
+  }
 
+  _findAssignment(id) {
     const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
-    if (model.weekOffset !== this._weekOffset) this._weekOffset = model.weekOffset;
+    const wanted = String(id);
+    const pools = [];
+    for (const student of model.students) {
+      for (const course of student.courses || []) pools.push(...(course.assignments || []));
+      for (const day of student.days || []) pools.push(...(day.assignments || []));
+    }
+    return pools.find((assignment) => isExpanded(assignment, wanted)) || null;
+  }
+
+  _rememberSignature() {
+    if (!this._hass || !this._config) return;
+    const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
     const selectionEnabled = this._selectionEnabled(model.students.length);
     const selectedStudent = selectionEnabled ? this._resolveSelectedStudent(model.students) : null;
-    const fitViewport = this._fitViewport();
-    const signature = JSON.stringify({
+    this._signature = this._viewSignature(model, selectedStudent, selectionEnabled, this._fitViewport());
+  }
+
+  _viewSignature(model, selectedStudent, selectionEnabled, fitViewport) {
+    return JSON.stringify({
       title: this._config.title,
       expanded: this._expandedId,
       selected: selectedStudent?.id || null,
@@ -2197,8 +2278,78 @@ class CanvasHomeworkCard extends HTMLElement {
       })),
       stamp: model.students.map((student) => student.assignmentCount),
     });
+  }
+
+  _scrollParents() {
+    const nodes = [];
+    const seen = new Set();
+    const add = (node) => {
+      if (!node || seen.has(node)) return;
+      seen.add(node);
+      nodes.push(node);
+    };
+    add(window);
+    add(document.scrollingElement);
+    add(document.documentElement);
+    add(document.body);
+    let node = this;
+    while (node) {
+      if (node instanceof Element || node === window) add(node);
+      if (node.parentNode) {
+        node = node.parentNode;
+        continue;
+      }
+      const root = node.getRootNode?.();
+      if (root && root.host) {
+        node = root.host;
+        continue;
+      }
+      break;
+    }
+    for (const sel of [".chw-list-scroll", ".chw-dialog-day", ".chw-dialog-chart", ".chw-lists"]) {
+      for (const el of this.shadowRoot.querySelectorAll(sel)) add(el);
+    }
+    return nodes;
+  }
+
+  _captureScroll() {
+    return this._scrollParents().map((node) => {
+      if (node === window) return { node, top: window.scrollY, left: window.scrollX, window: true };
+      return { node, top: node.scrollTop || 0, left: node.scrollLeft || 0, window: false };
+    });
+  }
+
+  _restoreScroll(saved) {
+    if (!saved) return;
+    for (const item of saved) {
+      if (item.window) {
+        if (window.scrollY !== item.top || window.scrollX !== item.left) {
+          window.scrollTo({ top: item.top, left: item.left, behavior: "instant" });
+        }
+        continue;
+      }
+      if (!item.node || !item.node.isConnected) continue;
+      if (item.node.scrollTop !== item.top) item.node.scrollTop = item.top;
+      if (item.node.scrollLeft !== item.left) item.node.scrollLeft = item.left;
+    }
+  }
+
+  _render() {
+    if (!this._config || !this.shadowRoot) return;
+    if (!this._hass) {
+      this.shadowRoot.innerHTML = `<style>${cardStyles(this._layout)}</style><div class="chw-shell"><p class="chw-empty">Waiting for Home Assistant…</p></div>`;
+      return;
+    }
+
+    const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
+    if (model.weekOffset !== this._weekOffset) this._weekOffset = model.weekOffset;
+    const selectionEnabled = this._selectionEnabled(model.students.length);
+    const selectedStudent = selectionEnabled ? this._resolveSelectedStudent(model.students) : null;
+    const fitViewport = this._fitViewport();
+    const signature = this._viewSignature(model, selectedStudent, selectionEnabled, fitViewport);
     if (signature === this._signature && this.shadowRoot.childElementCount) return;
     const previousScroll = this.shadowRoot.querySelector(".chw-list-scroll")?.scrollTop || 0;
+    const pageScroll = this._captureScroll();
     this._signature = signature;
 
     if (fitViewport) {
@@ -2273,6 +2424,8 @@ class CanvasHomeworkCard extends HTMLElement {
       ${overlayHtml}`;
     const scroll = this.shadowRoot.querySelector(".chw-list-scroll");
     if (scroll) scroll.scrollTop = previousScroll;
+    this._restoreScroll(pageScroll);
+    requestAnimationFrame(() => this._restoreScroll(pageScroll));
     this._fitCharts();
     if (!this._fitRetryQueued) {
       this._fitRetryQueued = true;
@@ -2299,7 +2452,7 @@ class CanvasHomeworkCard extends HTMLElement {
       this._overlayShown = true;
       this._overlayAnimateIn = false;
       const closeButton = overlay.querySelector("[data-overlay-close='button']");
-      (closeButton || dialog)?.focus();
+      (closeButton || dialog)?.focus({ preventScroll: true });
     };
     if (this._overlayAnimateIn && !window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) {
       requestAnimationFrame(() => requestAnimationFrame(reveal));
@@ -2351,7 +2504,7 @@ class CanvasHomeworkCard extends HTMLElement {
     if (!student) return;
     const activeDay = this.shadowRoot.activeElement?.getAttribute?.("data-day-key");
     panel.innerHTML = renderOverlayChart(student, this._overlayDayKey, size);
-    if (activeDay) panel.querySelector(`[data-day-key="${CSS.escape(activeDay)}"]`)?.focus();
+    if (activeDay) panel.querySelector(`[data-day-key="${CSS.escape(activeDay)}"]`)?.focus({ preventScroll: true });
   }
 }
 
