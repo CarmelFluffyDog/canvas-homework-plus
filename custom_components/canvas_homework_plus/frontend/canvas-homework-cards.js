@@ -1293,8 +1293,7 @@ function cardStyles(layout) {
       letter-spacing: -0.01em;
     }
     .chw-day-meta { color: var(--chw-muted); font-size: ${portrait ? "0.86rem" : "0.74rem"}; font-weight: 550; white-space: nowrap; }
-    .chw-day-group.is-today .chw-day-head { background: var(--chw-today-bg); color: var(--chw-today); box-shadow: inset 5px 0 0 var(--chw-today); }
-    .chw-day-group.is-tomorrow .chw-day-head { background: var(--chw-tomorrow-bg); color: var(--chw-tomorrow); box-shadow: inset 5px 0 0 #d4a017; }
+    .chw-day-group.is-today .chw-day-title { font-weight: 800; }
     .chw-day-group.is-past .chw-day-head { background: var(--chw-overdue-bg); color: var(--chw-overdue); box-shadow: inset 5px 0 0 var(--chw-overdue); }
     .chw-row.is-day { border-left: 6px solid var(--chw-class, var(--chw-muted)); }
     .chw-row.is-day.tone-today, .chw-row.is-day.tone-tomorrow { background: color-mix(in srgb, var(--chw-text) 4%, var(--chw-bg)); }
