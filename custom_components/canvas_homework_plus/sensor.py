@@ -14,7 +14,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import DOMAIN, EVENT_HOMEWORK_DONE, EVENT_HOMEWORK_NEW
-from .filters import submission_done
+from .filters import assignment_students, index_submissions, submission_done, submission_for
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -99,17 +99,16 @@ class HomeworkChangeSensor(HomeworkCollectionSensor):
             return
         snapshot = self.coordinator.data or {}
         students = {str(item.get("id")): item for item in snapshot.get("students") or [] if isinstance(item, dict)}
-        submissions = {
-            str(item.get("assignment_id")): item
-            for item in snapshot.get("submissions") or []
-            if isinstance(item, dict) and item.get("assignment_id") not in (None, "")
-        }
+        submissions = index_submissions(
+            [item for item in snapshot.get("submissions") or [] if isinstance(item, dict)]
+        )
         current: dict[str, dict[str, dict[str, Any]]] = {}
         for assignment in snapshot.get("assignments") or []:
             if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
                 continue
-            student_id = str(assignment.get("student_id") or "")
-            if student_id:
+            # A shared class lists each student in student_ids; older snapshots
+            # carry one student_id per copy. Either way each student gets it once.
+            for student_id in assignment_students(assignment):
                 current.setdefault(student_id, {})[str(assignment["id"])] = assignment
 
         first_pass = not self._seen
@@ -117,7 +116,7 @@ class HomeworkChangeSensor(HomeworkCollectionSensor):
             seen = self._seen.setdefault(student_id, set())
             done = self._done.setdefault(student_id, set())
             for assignment_id, assignment in assignments.items():
-                submission = submissions.get(assignment_id)
+                submission = submission_for(submissions, student_id, assignment_id)
                 finished = submission_done(assignment, submission)
                 if assignment_id not in seen:
                     seen.add(assignment_id)

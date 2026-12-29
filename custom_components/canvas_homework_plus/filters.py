@@ -170,3 +170,167 @@ def filter_homework(
         if keep_assignment(assignment, submission, options, current):
             kept.append(assignment)
     return kept
+
+
+
+def submission_owner(submission: dict[str, Any]) -> str | None:
+    """Which student a submission belongs to, when that is known."""
+    for key in ("student_id", "user_id"):
+        value = submission.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return None
+
+
+def index_submissions(
+    submissions: list[dict[str, Any]],
+) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]]]:
+    """Index submissions by (student, assignment) and, for rows without an owner, by assignment."""
+    by_student: dict[tuple[str, str], dict[str, Any]] = {}
+    unowned: dict[str, dict[str, Any]] = {}
+    for item in submissions:
+        if not isinstance(item, dict) or item.get("assignment_id") in (None, ""):
+            continue
+        assignment_id = str(item["assignment_id"])
+        owner = submission_owner(item)
+        if owner is None:
+            unowned.setdefault(assignment_id, item)
+        else:
+            by_student.setdefault((owner, assignment_id), item)
+    return by_student, unowned
+
+
+def submission_for(
+    index: tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]]],
+    student_id: Any,
+    assignment_id: Any,
+) -> dict[str, Any] | None:
+    """Find one student's submission for an assignment, never a sibling's."""
+    by_student, unowned = index
+    found = by_student.get((str(student_id), str(assignment_id)))
+    if found is not None:
+        return found
+    return unowned.get(str(assignment_id))
+
+
+def assignment_students(assignment: dict[str, Any]) -> list[str]:
+    """Students who should see this assignment."""
+    ids = assignment.get("student_ids")
+    if isinstance(ids, list) and ids:
+        return list(dict.fromkeys(str(value) for value in ids if value not in (None, "")))
+    if assignment.get("student_id") not in (None, ""):
+        return [str(assignment["student_id"])]
+    return []
+
+
+def merge_shared_courses(
+    courses: list[dict[str, Any]],
+    assignments: list[dict[str, Any]],
+    submissions: list[dict[str, Any]],
+    options: dict[str, Any] | None,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """Collapse records that repeat because two students share a course.
+
+    courses: one row per (student, course) as fetched, each tagged with student_id.
+    assignments: one row per (student, assignment) as fetched, each tagged with student_id.
+    Returns courses unique by course id (with student_ids listing who is enrolled),
+    assignments unique by (course id, assignment id) (with student_ids listing who
+    should see it under the current options), and submissions unique by
+    (student, course id, assignment id).
+    """
+    current = now or datetime.now(timezone.utc)
+    hidden = {str(course_id) for course_id in (options or {}).get(CONF_HIDDEN_COURSES) or []}
+
+    merged_courses: dict[str, dict[str, Any]] = {}
+    for course in courses:
+        if not isinstance(course, dict) or course.get("id") in (None, ""):
+            continue
+        course_id = str(course["id"])
+        if course_id in hidden:
+            continue
+        entry = merged_courses.get(course_id)
+        if entry is None:
+            entry = dict(course)
+            entry["student_ids"] = []
+            merged_courses[course_id] = entry
+        owners = course.get("student_ids") if isinstance(course.get("student_ids"), list) else []
+        if course.get("student_id") not in (None, ""):
+            owners = [*owners, course["student_id"]]
+        for owner in owners:
+            if str(owner) not in entry["student_ids"]:
+                entry["student_ids"].append(str(owner))
+    for entry in merged_courses.values():
+        if entry["student_ids"]:
+            entry["student_id"] = entry["student_ids"][0]
+
+    merged_submissions: list[dict[str, Any]] = []
+    seen_submissions: set[tuple[str, str, str]] = set()
+    for submission in submissions:
+        if not isinstance(submission, dict):
+            continue
+        course_id = str(submission.get("course_id") or "")
+        if course_id and course_id not in merged_courses:
+            continue
+        owner = submission_owner(submission) or ""
+        key = (owner, course_id, str(submission.get("assignment_id")))
+        if key in seen_submissions:
+            continue
+        seen_submissions.add(key)
+        merged_submissions.append(submission)
+    index = index_submissions(merged_submissions)
+
+    merged_assignments: dict[tuple[str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str]] = []
+    for assignment in assignments:
+        if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
+            continue
+        course_id = str(assignment.get("course_id") or "")
+        if course_id not in merged_courses:
+            continue
+        key = (course_id, str(assignment["id"]))
+        owners = assignment_students(assignment) or list(merged_courses[course_id]["student_ids"])
+        entry = merged_assignments.get(key)
+        if entry is None:
+            entry = dict(assignment)
+            entry["_owners"] = []
+            merged_assignments[key] = entry
+            order.append(key)
+        for owner in owners:
+            if owner not in entry["_owners"]:
+                entry["_owners"].append(owner)
+
+    kept: list[dict[str, Any]] = []
+    for key in order:
+        entry = merged_assignments[key]
+        owners = entry.pop("_owners")
+        visible = [
+            owner
+            for owner in owners
+            if keep_assignment(entry, submission_for(index, owner, entry["id"]), options, current)
+        ]
+        if not visible:
+            continue
+        entry["student_ids"] = visible
+        if len(visible) == 1:
+            entry["student_id"] = visible[0]
+        else:
+            entry.pop("student_id", None)
+        kept.append(entry)
+
+    return list(merged_courses.values()), kept, merged_submissions
+
+
+def apply_submission_state(
+    assignment: dict[str, Any],
+    submission: dict[str, Any] | None,
+) -> None:
+    """Copy one student's submission state onto their copy of an assignment."""
+    if not submission:
+        return
+    assignment["missing"] = bool(assignment.get("missing") or submission.get("missing"))
+    assignment["late"] = bool(assignment.get("late") or submission.get("late"))
+    assignment["submitted_at"] = assignment.get("submitted_at") or submission.get("submitted_at")
+    assignment["score"] = assignment.get("score", submission.get("score"))
+    assignment["grade"] = assignment.get("grade", submission.get("grade"))
+    assignment["workflow_state"] = submission.get("workflow_state")

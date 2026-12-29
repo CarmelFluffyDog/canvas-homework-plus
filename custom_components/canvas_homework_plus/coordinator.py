@@ -26,7 +26,11 @@ from .const import (
 )
 from .filters import (
     bounded_int,
+    apply_submission_state,
     filter_homework,
+    index_submissions,
+    merge_shared_courses,
+    submission_for,
     overdue_mode,
     saved_students,
     visible_courses,
@@ -63,13 +67,24 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         courses: list[dict[str, Any]] = []
         assignments: list[dict[str, Any]] = []
         submissions: list[dict[str, Any]] = []
+        tracked = {str(student["id"]) for student in students}
+        assignments_by_course: dict[str, list[dict[str, Any]]] = {}
 
         for student in students:
             student_id = str(student["id"])
+            seen_for_student: set[str] = set()
             for course in await self.api.courses_for(student_id):
                 course_id = course["id"]
+                course_key = str(course_id)
+                # Canvas can list a shared course more than once for one student
+                # (for example one observer enrollment per observed child).
+                if course_key in seen_for_student:
+                    continue
+                seen_for_student.add(course_key)
                 courses.append(course)
-                for assignment in await self.api.assignments_for(course_id):
+                if course_key not in assignments_by_course:
+                    assignments_by_course[course_key] = await self.api.assignments_for(course_id)
+                for assignment in assignments_by_course[course_key]:
                     item = dict(assignment)
                     item["course_id"] = item.get("course_id") or course_id
                     item["student_id"] = student_id
@@ -77,31 +92,33 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     assignments.append(item)
                 for submission in await self.api.submissions_for(course_id, student_id):
                     item = dict(submission)
-                    item["student_id"] = student_id
+                    owner = item.get("user_id")
+                    # Keep each row with the student it belongs to, even if Canvas
+                    # returns a sibling's submission for a shared course.
+                    item["student_id"] = str(owner) if owner not in (None, "") and str(owner) in tracked else student_id
                     item["course_id"] = item.get("course_id") or course_id
                     submissions.append(item)
 
         options = dict(self.entry.options)
-        shown_courses = visible_courses(courses, options)
-        shown_ids = {str(course.get("id")) for course in shown_courses}
-        shown_submissions = [item for item in submissions if str(item.get("course_id") or "") in shown_ids]
-        shown_assignments = filter_homework(assignments, shown_submissions, options)
+        colored_courses = visible_courses(courses, options)
+        shown_courses, shown_assignments, shown_submissions = merge_shared_courses(
+            colored_courses, assignments, submissions, options
+        )
+        index = index_submissions(shown_submissions)
         colors = {str(course.get("id")): course.get("color") for course in shown_courses if course.get("color")}
         for assignment in shown_assignments:
             color = colors.get(str(assignment.get("course_id")))
             if color:
                 assignment["color"] = color
-            submission = next(
-                (item for item in shown_submissions if str(item.get("assignment_id")) == str(assignment.get("id"))),
-                None,
-            )
-            if submission:
-                assignment["missing"] = bool(assignment.get("missing") or submission.get("missing"))
-                assignment["late"] = bool(assignment.get("late") or submission.get("late"))
-                assignment["submitted_at"] = assignment.get("submitted_at") or submission.get("submitted_at")
-                assignment["score"] = assignment.get("score", submission.get("score"))
-                assignment["grade"] = assignment.get("grade", submission.get("grade"))
-                assignment["workflow_state"] = submission.get("workflow_state")
+            owners = assignment.get("student_ids") or []
+            if len(owners) == 1:
+                # Single-student assignment: keep the familiar per-assignment status fields.
+                apply_submission_state(assignment, submission_for(index, owners[0], assignment.get("id")))
+            else:
+                # Shared assignment: status differs per student, so it lives only in
+                # the submissions list, keyed by student_id.
+                for field in ("submitted_at", "score", "grade", "workflow_state"):
+                    assignment.pop(field, None)
             if not assignment.get("html_url"):
                 assignment["html_url"] = (
                     f"{self.api.school_url}/courses/{assignment.get('course_id')}/assignments/{assignment.get('id')}"

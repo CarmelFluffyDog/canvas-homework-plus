@@ -166,6 +166,31 @@ function assignmentPoints(assignment) {
   return Number.isFinite(points) && points > 0 ? points : 0;
 }
 
+// Daily totals get a small "pts" suffix so the number reads as points.
+// Beside the number when the day slot is wide enough, stacked underneath in
+// tiny type on narrow slots, and dropped only when even that would not fit.
+function dayTotalMode(slot, fontPx, text) {
+  const digits = String(text).length;
+  const inlineWidth = fontPx * (digits * 0.64 + 0.2 + 3 * 0.34);
+  const stackedWidth = fontPx * Math.max(digits * 0.64, 3 * 0.36);
+  if (slot >= inlineWidth + 2) return 'inline';
+  if (slot >= stackedWidth + 1) return 'stacked';
+  return 'none';
+}
+
+function renderDayTotal(day, cx, labelY, mode, barTop = Infinity, fontPx = 15) {
+  const total = escapeHtml(formatDayTotal(day.pointsTotal));
+  const x = cx.toFixed(2);
+  const y = labelY.toFixed(2);
+  const open = '<text x="' + x + '" y="' + y + '" text-anchor="middle" class="chw-bar-total">';
+  if (mode === 'inline') return open + total + '<tspan class="chw-bar-pts" dx="0.2em">pts</tspan>' + '</text>';
+  if (mode === 'stacked' && labelY + 1 + fontPx * 0.55 * 1.05 > barTop - 1) mode = 'none';
+  if (mode === 'stacked') {
+    return open + total + '</text>' + '<text x="' + x + '" y="' + (labelY + 1).toFixed(2) + '" dy="0.95em" text-anchor="middle" class="chw-bar-pts is-stacked">pts</text>';
+  }
+  return open + total + '</text>';
+}
+
 function formatDayTotal(value) {
   if (!Number.isFinite(value) || value <= 0) return "0";
   return Number.isInteger(value) ? String(value) : value.toFixed(1);
@@ -221,6 +246,38 @@ function studentIdFromCourse(course) {
   if (!enrollment) return null;
   const userId = enrollment.user_id ?? enrollment.userId;
   return userId == null || userId === "" ? null : String(userId);
+}
+
+function courseStudents(course) {
+  const ids = [];
+  if (Array.isArray(course?.student_ids)) {
+    course.student_ids.forEach((value) => {
+      if (value != null && value !== "") ids.push(String(value));
+    });
+  }
+  const single = studentIdFromCourse(course);
+  if (single) ids.push(single);
+  return [...new Set(ids)];
+}
+
+function assignmentStudents(assignment, course) {
+  if (Array.isArray(assignment?.student_ids) && assignment.student_ids.length) {
+    return [...new Set(assignment.student_ids.filter((value) => value != null && value !== "").map(String))];
+  }
+  if (assignment?.student_id != null && assignment.student_id !== "") return [String(assignment.student_id)];
+  if (Array.isArray(course?.student_ids_all) && course.student_ids_all.length) return course.student_ids_all;
+  return courseStudents(course);
+}
+
+function submissionOwner(submission) {
+  const value = submission?.student_id ?? submission?.user_id;
+  return value == null || value === "" ? null : String(value);
+}
+
+function isExpanded(assignment, expandedId) {
+  if (expandedId == null) return false;
+  const wanted = String(expandedId);
+  return wanted === String(assignment.row_key) || wanted === String(assignment.id);
 }
 
 function lookAheadDaysFrom(hass, config) {
@@ -325,17 +382,37 @@ function normalizeModel(hass, config, now, requestedWeek = 0) {
     "submissions",
   ]);
 
+  // Courses are keyed by id. A shared class can appear once per student in older
+  // sensor data, so collect every student listed on any copy.
   const coursesById = new Map();
   courses.forEach((course) => {
     if (course?.id == null) return;
-    coursesById.set(String(course.id), course);
+    const id = String(course.id);
+    const previous = coursesById.get(id);
+    const owners = new Set(previous?.student_ids_all || []);
+    courseStudents(course).forEach((studentId) => owners.add(studentId));
+    coursesById.set(id, { ...(previous || {}), ...course, student_ids_all: [...owners] });
   });
 
-  const submissionsByAssignment = new Map();
+  // Submissions are per student: key them by student + assignment so siblings in
+  // the same class keep their own missing/submitted/graded state.
+  const submissionsByStudent = new Map();
+  const submissionsWithoutStudent = new Map();
   submissions.forEach((submission) => {
     if (submission?.assignment_id == null) return;
-    submissionsByAssignment.set(String(submission.assignment_id), submission);
+    const assignmentId = String(submission.assignment_id);
+    const owner = submissionOwner(submission);
+    if (owner == null) {
+      if (!submissionsWithoutStudent.has(assignmentId)) submissionsWithoutStudent.set(assignmentId, submission);
+    } else if (!submissionsByStudent.has(`${owner}:${assignmentId}`)) {
+      submissionsByStudent.set(`${owner}:${assignmentId}`, submission);
+    }
   });
+  function submissionFor(studentId, assignmentId) {
+    const keyed = submissionsByStudent.get(`${studentId}:${assignmentId}`);
+    if (keyed) return keyed;
+    return submissionsWithoutStudent.get(String(assignmentId)) || null;
+  }
 
   const selected = Array.isArray(config.students)
     ? config.students.map((value) => String(value).toLowerCase())
@@ -355,33 +432,46 @@ function normalizeModel(hass, config, now, requestedWeek = 0) {
 
   const chartEnd = weekEnd;
 
-  const enriched = assignments
-    .map((assignment) => {
-      const course = coursesById.get(String(assignment.course_id)) || {};
-      const submission = submissionsByAssignment.get(String(assignment.id)) || {};
-      const studentId =
-        assignment.student_id != null && assignment.student_id !== ""
-          ? String(assignment.student_id)
-          : studentIdFromCourse(course);
-      const due = parseDue(assignment.due_at);
-      return {
+  // One entry per (student, course, assignment). Older sensor data can repeat a
+  // shared class's assignments, so later copies of the same key are dropped.
+  const enriched = [];
+  const seenAssignments = new Set();
+  assignments.forEach((assignment) => {
+    if (!assignment) return;
+    const course = coursesById.get(String(assignment.course_id)) || {};
+    const due = parseDue(assignment.due_at);
+    if (!due) return;
+    assignmentStudents(assignment, course).forEach((studentId) => {
+      const key = `${studentId}|${assignment.course_id ?? assignment.course_name}|${assignment.id}`;
+      if (seenAssignments.has(key)) return;
+      seenAssignments.add(key);
+      const submission = submissionFor(studentId, assignment.id);
+      const shared = Array.isArray(assignment.student_ids) && assignment.student_ids.length > 1;
+      // For a shared assignment the assignment-level status can't say whose it is,
+      // so rely on this student's own submission.
+      const own = submission || {};
+      const pick = (fromAssignment, fromSubmission) =>
+        shared ? fromSubmission : fromAssignment ?? fromSubmission;
+      enriched.push({
         ...assignment,
         course_name: assignment.course_name || course.name || "Course",
         student_id: studentId,
-        missing: Boolean(assignment.missing || submission.missing),
+        row_key: `${studentId}:${assignment.id}`,
+        missing: submission
+          ? Boolean(own.missing || (!shared && assignment.missing))
+          : Boolean(!shared && assignment.missing),
         overdue_mode: overdueMode,
-        late: Boolean(assignment.late || submission.late),
+        late: submission ? Boolean(own.late || (!shared && assignment.late)) : Boolean(!shared && assignment.late),
         submission_status:
-          assignment.submission_status ||
-          submission.workflow_state ||
-          (assignment.has_submitted_submissions ? "submitted" : "unsubmitted"),
-        submitted_at: assignment.submitted_at || submission.submitted_at || null,
-        score: assignment.score ?? submission.score ?? null,
-        grade: assignment.grade ?? submission.grade ?? null,
+          pick(assignment.submission_status, own.workflow_state) ||
+          (!shared && assignment.has_submitted_submissions ? "submitted" : "unsubmitted"),
+        submitted_at: pick(assignment.submitted_at, own.submitted_at) || null,
+        score: pick(assignment.score, own.score) ?? null,
+        grade: pick(assignment.grade, own.grade) ?? null,
         due,
-      };
-    })
-    .filter((assignment) => assignment.student_id && assignment.due);
+      });
+    });
+  });
 
   function keepPastDue(assignment) {
     const dueDay = startOfDay(assignment.due);
@@ -581,14 +671,22 @@ function renderChart(student, layout, options = {}) {
   const shortWeekday = Boolean(px) && layout === "portrait" && slot < 62;
   const axisFontFit = px ? Math.round(Math.max(14, Math.min(axisFont, slot / (shortWeekday ? 1.5 : layout === "portrait" ? 2.3 : 2.6)))) : 0;
   const totalFont = px ? Math.round(axisFont * 1.12) : 0;
-  const pad = px
-    ? { top: totalFont + 12, right: 8, bottom: axisFont + subFont + 20, left: 8 }
-    : { top: 26, right: 8, bottom: 40, left: 8 };
-  const innerW = width - pad.left - pad.right;
-  const innerH = height - pad.top - pad.bottom;
+  const padX = { right: 8, left: 8 };
+  const innerW = width - padX.left - padX.right;
   const gap = compact ? 6 : 8;
   const barW = (innerW - gap * (student.days.length - 1)) / student.days.length;
   const maxTotal = student.maxTotal || MIN_SEGMENT;
+  const totalFontPx = px ? totalFont : layout === 'portrait' ? 17 : 15;
+  const totalModes = student.days
+    .filter((day) => day.segments.length)
+    .map((day) => dayTotalMode(barW + gap, totalFontPx, formatDayTotal(day.pointsTotal)));
+  const totalMode = totalModes.includes('none') ? 'none' : totalModes.includes('stacked') ? 'stacked' : 'inline';
+  const totalTop = totalFontPx + 2;
+  const extraTop = totalMode === 'stacked' ? (px ? Math.round(totalFont * 0.6) : 10) : 0;
+  const pad = px
+    ? { top: totalFont + 12 + extraTop, right: 8, bottom: axisFont + subFont + 20, left: 8 }
+    : { top: 26 + extraTop, right: 8, bottom: 40, left: 8 };
+  const innerH = height - pad.top - pad.bottom;
 
   const bars = student.days
     .map((day, index) => {
@@ -612,7 +710,7 @@ function renderChart(student, layout, options = {}) {
         .join("");
       const baseline = `<rect x="${x.toFixed(2)}" y="${(pad.top + innerH - 2).toFixed(2)}" width="${barW.toFixed(2)}" height="2" rx="1" class="chw-bar-base"></rect>`;
       const totalLabel = day.segments.length
-        ? `<text x="${(x + barW / 2).toFixed(2)}" y="${Math.max(12, y - 4).toFixed(2)}" text-anchor="middle" class="chw-bar-total">${escapeHtml(formatDayTotal(day.pointsTotal))}</text>`
+        ? renderDayTotal(day, x + barW / 2, Math.max(totalTop, y - 4 - (totalMode === "stacked" ? totalFontPx * 0.6 : 0)), totalMode, y, totalFontPx)
         : "";
       const labelY = px ? height - subFont - 12 : height - 18;
       const dateY = height - 6;
@@ -686,10 +784,10 @@ function renderStudentTabs(students, selectedId, futureWeek = false) {
 
 function renderAssignment(assignment, today, expandedId) {
   const tone = dueTone(assignment, today);
-  const expanded = String(expandedId) === String(assignment.id);
+  const expanded = isExpanded(assignment, expandedId);
   const status = assignment.missing
     ? "Missing"
-    : assignment.submission_status === "submitted"
+    : assignment.submission_status === "submitted" || assignment.submission_status === "graded"
       ? "Submitted"
       : assignment.late
         ? "Late"
@@ -701,7 +799,7 @@ function renderAssignment(assignment, today, expandedId) {
 
   return `
     <article class="chw-row tone-${tone}${expanded ? " is-open" : ""}">
-      <button class="chw-row-btn" type="button" data-assignment-id="${escapeHtml(assignment.id)}" aria-expanded="${expanded ? "true" : "false"}">
+      <button class="chw-row-btn" type="button" data-assignment-id="${escapeHtml(assignment.row_key ?? assignment.id)}" aria-expanded="${expanded ? "true" : "false"}">
         <span class="chw-due">${escapeHtml(dueLabel(assignment, today))}</span>
         <span class="chw-name">${escapeHtml(assignment.name || "Assignment")}</span>
         <span class="chw-points">${escapeHtml(formatPoints(assignment))}</span>
@@ -902,6 +1000,8 @@ function cardStyles(layout) {
     .chw-axis { fill: var(--chw-text); font-size: 11px; font-weight: 650; }
     .chw-axis-sub { fill: var(--chw-muted); font-size: 10px; }
     .chw-bar-total { fill: var(--chw-text); font-size: 11px; font-weight: 700; }
+    .chw-bar-pts { fill: var(--chw-muted); font-size: 55%; font-weight: 550; }
+    text.chw-bar-pts.is-stacked { font-size: 8px; }
     .chw-bar-base { fill: var(--chw-line); }
     .chw-seg-divider { fill: var(--chw-bg); }
     .chw-chart-card.is-selected {
@@ -1372,6 +1472,7 @@ function cardStyles(layout) {
     svg.chw-chart.is-sized .chw-axis-sub,
     svg.chw-chart.is-sized .chw-axis-sub.is-compact { font-size: var(--chw-sub-font, 17px); }
     svg.chw-chart.is-sized .chw-bar-total { font-size: var(--chw-total-font, 22px); }
+    svg.chw-chart.is-sized text.chw-bar-pts.is-stacked { font-size: calc(var(--chw-total-font, 22px) * 0.55); }
     .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week),
     .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week) .chw-lists {
       display: flex;
@@ -1464,6 +1565,11 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
   const gap = Math.max(10, Math.round(width * 0.012));
   const barW = (innerW - gap * (student.days.length - 1)) / student.days.length;
   const maxTotal = student.maxTotal || MIN_SEGMENT;
+  const overlayTotalFont = Math.max(15, Math.round(fontSize * 1.25));
+  const overlayModes = student.days
+    .filter((day) => day.segments.length)
+    .map((day) => dayTotalMode(barW + gap, overlayTotalFont, formatDayTotal(day.pointsTotal)));
+  const overlayTotalMode = overlayModes.includes('none') ? 'none' : overlayModes.includes('stacked') ? 'stacked' : 'inline';
   const minLabelHeight = Math.max(18, fontSize + 6);
   const minPointsHeight = Math.max(34, fontSize * 2 + 8);
 
@@ -1501,7 +1607,7 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
         })
         .join("");
       const totalLabel = day.segments.length
-        ? `<text x="${(x + barW / 2).toFixed(2)}" y="${Math.max(fontSize + 2, y - 8).toFixed(2)}" text-anchor="middle" class="chw-bar-total">${escapeHtml(formatDayTotal(day.pointsTotal))}</text>`
+        ? renderDayTotal(day, x + barW / 2, Math.max(overlayTotalFont + 2, y - 8 - (overlayTotalMode === "stacked" ? overlayTotalFont * 0.6 : 0)), overlayTotalMode, y, overlayTotalFont)
         : "";
       const selected = day.key === selectedDayKey;
       const dayName = `${day.label} ${day.shortDate}, ${formatDayTotal(day.pointsTotal)} points`;

@@ -233,6 +233,222 @@ def test_sensor_publishes_days_ahead_and_cards_default_30() -> None:
     assert "120000" in cards
 
 
+
+# --- Shared courses (two students in the same class) -------------------------
+
+SHARED_NOW = datetime(2026, 12, 29, 14, 30, tzinfo=timezone.utc)
+
+
+def _shared_fetch(duplicate_within_student: bool):
+    """Fake what the coordinator collects for Maya (101) and Jordan (102).
+
+    Both are in Physical Education (501). Maya also has Algebra II (201) and
+    Jordan has Geometry (301). With duplicate_within_student, Canvas lists the
+    shared course twice in each student's course list.
+    """
+    students = [{"id": "101"}, {"id": "102"}]
+    courses_by_student = {
+        "101": [{"id": 201, "name": "Algebra II"}, {"id": 501, "name": "Physical Education"}],
+        "102": [{"id": 301, "name": "Geometry"}, {"id": 501, "name": "Physical Education"}],
+    }
+    course_assignments = {
+        "201": [{"id": 1001, "name": "Quadratic graphs", "due_at": "2026-12-29T20:00:00Z", "points_possible": 25}],
+        "301": [{"id": 2001, "name": "Triangle proofs", "due_at": "2026-12-29T19:30:00Z", "points_possible": 20}],
+        "501": [
+            {"id": 5001, "name": "Fitness log", "due_at": "2026-12-29T19:00:00Z", "points_possible": 20},
+            {"id": 5002, "name": "Nutrition worksheet", "due_at": "2026-12-30T19:00:00Z", "points_possible": 15},
+        ],
+    }
+    submissions_by_student_course = {
+        ("101", "501"): [
+            {"assignment_id": 5001, "user_id": 101, "workflow_state": "unsubmitted", "missing": True},
+            {"assignment_id": 5002, "user_id": 101, "workflow_state": "submitted", "submitted_at": "2026-12-28T23:00:00Z"},
+        ],
+        ("102", "501"): [
+            {"assignment_id": 5001, "user_id": 102, "workflow_state": "graded", "submitted_at": "2026-12-28T14:00:00Z", "score": 20},
+            {"assignment_id": 5002, "user_id": 102, "workflow_state": "unsubmitted"},
+        ],
+        ("101", "201"): [{"assignment_id": 1001, "user_id": 101, "workflow_state": "unsubmitted"}],
+        ("102", "301"): [{"assignment_id": 2001, "user_id": 102, "workflow_state": "unsubmitted"}],
+    }
+    courses, assignments, submissions = [], [], []
+    tracked = {s["id"] for s in students}
+    for student in students:
+        sid = student["id"]
+        listing = list(courses_by_student[sid])
+        if duplicate_within_student:
+            listing.append({"id": 501, "name": "Physical Education"})
+        seen = set()
+        for course in listing:
+            key = str(course["id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            courses.append({**course, "student_id": sid})
+            for assignment in course_assignments[key]:
+                assignments.append({**assignment, "course_id": course["id"], "course_name": course["name"], "student_id": sid})
+            for submission in submissions_by_student_course[(sid, key)]:
+                owner = submission.get("user_id")
+                submissions.append({
+                    **submission,
+                    "course_id": course["id"],
+                    "student_id": str(owner) if owner is not None and str(owner) in tracked else sid,
+                })
+    return courses, assignments, submissions
+
+
+def test_shared_course_is_listed_once_per_student() -> None:
+    for duplicate in (False, True):
+        courses, assignments, submissions = _shared_fetch(duplicate)
+        options = {"days_ahead": 30, "show_completed": True, "overdue_mode": "due_date"}
+        shown_courses, shown_assignments, shown_submissions = filters.merge_shared_courses(
+            filters.visible_courses(courses, options), assignments, submissions, options, now=SHARED_NOW
+        )
+        course_ids = [str(c["id"]) for c in shown_courses]
+        assert sorted(course_ids) == ["201", "301", "501"], course_ids
+        shared = next(c for c in shown_courses if str(c["id"]) == "501")
+        assert shared["student_ids"] == ["101", "102"], shared
+
+        keys = [(str(a["course_id"]), str(a["id"])) for a in shown_assignments]
+        assert len(keys) == len(set(keys)), keys
+        by_id = {str(a["id"]): a for a in shown_assignments}
+        assert by_id["5001"]["student_ids"] == ["101", "102"]
+        assert "student_id" not in by_id["5001"]
+        assert by_id["1001"]["student_ids"] == ["101"] and by_id["1001"]["student_id"] == "101"
+        assert by_id["2001"]["student_ids"] == ["102"] and by_id["2001"]["student_id"] == "102"
+
+        index = filters.index_submissions(shown_submissions)
+        maya = filters.submission_for(index, "101", 5001)
+        jordan = filters.submission_for(index, "102", 5001)
+        assert maya["missing"] is True and maya["workflow_state"] == "unsubmitted"
+        assert jordan["workflow_state"] == "graded" and jordan["score"] == 20
+        assert filters.submission_for(index, "101", 5002)["workflow_state"] == "submitted"
+        assert filters.submission_for(index, "102", 5002)["workflow_state"] == "unsubmitted"
+        pairs = [(filters.submission_owner(s), str(s["assignment_id"])) for s in shown_submissions]
+        assert len(pairs) == len(set(pairs)), pairs
+
+
+def test_shared_course_completed_filter_is_per_student() -> None:
+    courses, assignments, submissions = _shared_fetch(True)
+    options = {"days_ahead": 30, "show_completed": False, "overdue_mode": "due_date"}
+    _courses, shown, _subs = filters.merge_shared_courses(
+        filters.visible_courses(courses, options), assignments, submissions, options, now=SHARED_NOW
+    )
+    by_id = {str(a["id"]): a for a in shown}
+    # Fitness log: Maya is missing (kept), Jordan is graded (hidden) -> only Maya.
+    assert by_id["5001"]["student_ids"] == ["101"], by_id["5001"]
+    assert by_id["5001"]["student_id"] == "101"
+    # Nutrition worksheet: Maya turned it in (hidden), Jordan has not -> only Jordan.
+    assert by_id["5002"]["student_ids"] == ["102"], by_id["5002"]
+
+
+def test_shared_course_hidden_course_removed_for_everyone() -> None:
+    courses, assignments, submissions = _shared_fetch(False)
+    options = {"days_ahead": 30, "show_completed": True, "hidden_courses": ["501"]}
+    shown_courses, shown, subs = filters.merge_shared_courses(
+        filters.visible_courses(courses, options), assignments, submissions, options, now=SHARED_NOW
+    )
+    assert all(str(c["id"]) != "501" for c in shown_courses)
+    assert all(str(a["course_id"]) != "501" for a in shown)
+    assert all(str(s.get("course_id")) != "501" for s in subs)
+
+
+def _load_sensor_module():
+    """Load sensor.py with small stand-ins for Home Assistant modules."""
+    import types
+
+    def module(name, **attrs):
+        mod = types.ModuleType(name)
+        for key, value in attrs.items():
+            setattr(mod, key, value)
+        sys.modules[name] = mod
+        return mod
+
+    class _CoordinatorBase:
+        def __init__(self, *args, **kwargs):
+            pass
+
+    class _SensorBase:
+        pass
+
+    module("homeassistant")
+    module("homeassistant.components")
+    module("homeassistant.components.sensor", SensorEntity=_SensorBase)
+    module("homeassistant.config_entries", ConfigEntry=object)
+    module("homeassistant.core", HomeAssistant=object)
+    module("homeassistant.helpers")
+    module("homeassistant.helpers.entity_platform", AddEntitiesCallback=object)
+    module("homeassistant.helpers.storage", Store=object)
+    module("homeassistant.helpers.update_coordinator", CoordinatorEntity=_CoordinatorBase)
+    package = types.ModuleType("chp_pkg")
+    package.__path__ = [str(COMPONENT)]
+    sys.modules["chp_pkg"] = package
+    spec = importlib.util.spec_from_file_location("chp_pkg.sensor", COMPONENT / "sensor.py")
+    sensor = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sensor)
+    return sensor
+
+
+def test_shared_course_events_fire_once_per_student() -> None:
+    sensor = _load_sensor_module()
+    fired = []
+
+    class Bus:
+        def async_fire(self, name, payload):
+            fired.append((name, payload["student_id"], payload["assignment_id"], payload.get("score")))
+
+    class Hass:
+        bus = Bus()
+
+        def async_create_task(self, coro):
+            asyncio.run(coro)
+
+    class Store:
+        async def async_save(self, data):
+            return None
+
+    courses, assignments, submissions = _shared_fetch(True)
+    options = {"days_ahead": 30, "show_completed": True, "overdue_mode": "due_date"}
+    shown_courses, shown, subs = filters.merge_shared_courses(
+        filters.visible_courses(courses, options), assignments, submissions, options, now=SHARED_NOW
+    )
+    students = [{"id": "101", "name": "Maya"}, {"id": "102", "name": "Jordan"}]
+
+    entity = sensor.HomeworkChangeSensor.__new__(sensor.HomeworkChangeSensor)
+    entity._hass = Hass()
+    entity._store = Store()
+    entity._ready = True
+    entity._seen = {}
+    entity._done = {}
+
+    class Coordinator:
+        data = {"students": students, "assignments": [{"id": 1001, "course_id": 201, "student_id": "101", "student_ids": ["101"]}], "submissions": []}
+
+    entity.coordinator = Coordinator()
+    asyncio.run(entity._async_note_changes())  # first pass only remembers
+    assert fired == []
+
+    entity.coordinator.data = {"students": students, "assignments": shown, "submissions": subs}
+    asyncio.run(entity._async_note_changes())
+    new_events = sorted((s, a) for name, s, a, _ in fired if name == "canvas_homework_plus_new")
+    done_events = sorted((s, a, score) for name, s, a, score in fired if name == "canvas_homework_plus_done")
+    assert new_events == [("101", "5001"), ("101", "5002"), ("102", "2001"), ("102", "5001"), ("102", "5002")], new_events
+    # Only Jordan finished the fitness log; Maya is missing. Only Maya turned in the worksheet.
+    assert done_events == [("101", "5002", None), ("102", "5001", 20)], done_events
+
+    fired.clear()
+    asyncio.run(entity._async_note_changes())  # nothing changed, nothing fires again
+    assert fired == [], fired
+
+
+def test_card_dedupes_shared_course_rows() -> None:
+    cards = (COMPONENT / "frontend" / "canvas-homework-cards.js").read_text()
+    assert "seenAssignments" in cards
+    assert "submissionsByStudent" in cards
+    assert "assignmentStudents(assignment, course)" in cards
+    coordinator = (COMPONENT / "coordinator.py").read_text()
+    assert "merge_shared_courses(" in coordinator
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):

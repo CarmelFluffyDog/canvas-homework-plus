@@ -95,7 +95,7 @@
         viewport_height: layout === "portrait" || params.get("shot") === "1" ? "100dvh" : undefined,
       });
       const daysAhead = Number(params.get("days") || 30);
-      const hass = buildHass({ studentCount, overdueMode, daysAhead });
+      const hass = buildHass({ studentCount, overdueMode, daysAhead, legacy: params.get("legacy") === "1", shared: params.get("shared") !== "0" });
       card.hass = hass;
       document.getElementById("card-root").appendChild(card);
 

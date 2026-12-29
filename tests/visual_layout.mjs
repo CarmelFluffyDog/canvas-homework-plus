@@ -256,6 +256,35 @@ async function main() {
       console.log("checked week navigation, empty week, and days_ahead limit");
     }
 
+    // Shared class: Maya and Jordan are both in Physical Education.
+    for (const legacy of [false, true]) {
+      for (const card of ["landscape", "portrait"]) {
+        const width = card === "landscape" ? 1920 : 1080;
+        const height = card === "landscape" ? 1080 : 1920;
+        const url = "http://127.0.0.1:" + PAGE_PORT + "/preview/index.html?card=" + card + "&students=2&theme=light&shot=1" + (legacy ? "&legacy=1" : "");
+        await open(cdp, url, width, height);
+        const result = await evaluate(
+          cdp,
+          "(() => { const c = document.querySelector('canvas-homework-landscape, canvas-homework-portrait'); const lists = [...c.shadowRoot.querySelectorAll('.chw-list-card')].map((s) => ({ name: s.querySelector('h3')?.innerText, rows: [...s.querySelectorAll('.chw-course')].filter((d) => /Physical Education/.test(d.querySelector('h4')?.innerText || '')).flatMap((d) => [...d.querySelectorAll('.chw-name')].map((n) => n.innerText)) })); return lists; })()"
+        );
+        for (const list of result) {
+          const dup = list.rows.filter((name, i) => list.rows.indexOf(name) !== i);
+          if (dup.length) throw new Error("shared class duplicated for " + list.name + " (" + card + ", legacy=" + legacy + "): " + dup.join(", "));
+        }
+        const model = await evaluate(
+          cdp,
+          "(() => { const c = document.querySelector('canvas-homework-landscape, canvas-homework-portrait'); const m = c._lastModel; return null; })()"
+        );
+        console.log("checked shared class " + card + " legacy=" + legacy + ": " + JSON.stringify(result));
+        if (!legacy) {
+          const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+          const dest = path.join(ARTIFACTS, "shared_course_" + card + "_2_students_" + width + "x" + height + ".png");
+          await writeFile(dest, Buffer.from(image.data, "base64"));
+          console.log("saved " + dest);
+        }
+      }
+    }
+
     for (const shot of CONFIG_SHOTS) {
       await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
       const step = await evaluate(cdp, "window.__PREVIEW_STEP");

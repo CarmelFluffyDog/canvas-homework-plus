@@ -89,11 +89,34 @@ const ASSIGNMENTS = [
   { id: 3015, course_id: 402, name: "Essay outline", due_at: due(20, 8, 0), points_possible: 15, description: "Outline the literary analysis essay." },
 ];
 
+// A class Maya (101) and Jordan (102) share, like siblings in the same period.
+// Published the way the integration does since 1.0.5: the course once with
+// student_ids, each assignment once with student_ids, and one submission per
+// student so each sibling keeps their own status.
+const SHARED_COURSE = { id: 501, name: "Physical Education", students: [101, 102] };
+const SHARED_ASSIGNMENTS = [
+  { id: 5001, name: "Fitness log week 14", due_at: due(0, 14, 0), points_possible: 20, description: "Log three activities and your heart rate for each." },
+  { id: 5002, name: "Nutrition label worksheet", due_at: due(1, 14, 0), points_possible: 15, description: "Compare the labels of two snacks." },
+  { id: 5003, name: "Mile run reflection", due_at: due(3, 14, 0), points_possible: 10, description: "Write a short reflection on your mile time." },
+  { id: 5004, name: "Team sports rules quiz", due_at: due(8, 14, 0), points_possible: 25, description: "Quiz on basketball and volleyball rules." },
+];
+// Maya: fitness log missing, worksheet turned in. Jordan: fitness log graded, worksheet not turned in.
+const SHARED_SUBMISSIONS = [
+  { student: 101, assignment_id: 5001, workflow_state: "unsubmitted", missing: true },
+  { student: 101, assignment_id: 5002, workflow_state: "submitted", submitted_at: due(-1, 18, 0) },
+  { student: 101, assignment_id: 5003, workflow_state: "unsubmitted" },
+  { student: 101, assignment_id: 5004, workflow_state: "unsubmitted" },
+  { student: 102, assignment_id: 5001, workflow_state: "graded", submitted_at: due(-1, 9, 0), score: 20, grade: "20" },
+  { student: 102, assignment_id: 5002, workflow_state: "unsubmitted" },
+  { student: 102, assignment_id: 5003, workflow_state: "submitted", submitted_at: due(2, 9, 0) },
+  { student: 102, assignment_id: 5004, workflow_state: "unsubmitted" },
+];
+
 function courseById(courseId) {
   return COURSES.find((course) => course.id === courseId);
 }
 
-export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead = 30 } = {}) {
+export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead = 30, shared = true, legacy = false } = {}) {
   const students = STUDENTS.slice(0, studentCount);
   const studentIds = new Set(students.map((student) => student.id));
   const courses = COURSES.filter((course) => studentIds.has(course.student)).map((course) => ({
@@ -103,6 +126,27 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
     enrollments: [{ user_id: course.student }],
     term: { start_at: "2026-08-15T00:00:00Z", end_at: "2027-06-10T00:00:00Z" },
   }));
+
+  const includeShared = shared && studentIds.has(101) && studentIds.has(102);
+  const sharedStudents = SHARED_COURSE.students.map(String);
+  if (includeShared) {
+    // Legacy (1.0.4) data repeated the shared course and its assignments once
+    // per observed student, each copy tagged with that student.
+    // In legacy data the shared course came back once per observed student in
+    // each student's course list, so each student got it twice.
+    const copies = legacy
+      ? [...SHARED_COURSE.students, ...SHARED_COURSE.students]
+      : [SHARED_COURSE.students[0]];
+    copies.forEach((student) => {
+      courses.push({
+        id: SHARED_COURSE.id,
+        name: SHARED_COURSE.name,
+        student_id: String(student),
+        ...(legacy ? {} : { student_ids: sharedStudents }),
+        enrollments: [{ user_id: student }],
+      });
+    });
+  }
 
   const assignments = ASSIGNMENTS.filter((assignment) => {
     const course = courseById(assignment.course_id);
@@ -131,6 +175,7 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
     .filter((assignment) => assignment.missing)
     .map((assignment) => ({
       assignment_id: assignment.id,
+      student_id: assignment.student_id,
       workflow_state: "unsubmitted",
       missing: true,
       late: false,
@@ -138,6 +183,43 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
       score: null,
       grade: null,
     }));
+
+  if (includeShared) {
+    const copies = legacy
+      ? [...SHARED_COURSE.students, ...SHARED_COURSE.students].map(String)
+      : [null];
+    copies.forEach((owner) => {
+      SHARED_ASSIGNMENTS.forEach((assignment) => {
+        assignments.push({
+          id: assignment.id,
+          name: assignment.name,
+          description: assignment.description,
+          course_id: SHARED_COURSE.id,
+          course_name: SHARED_COURSE.name,
+          ...(owner ? { student_id: owner } : { student_ids: sharedStudents }),
+          due_at: assignment.due_at,
+          points_possible: assignment.points_possible,
+          missing: false,
+          html_url: `https://canvas.example.edu/courses/${SHARED_COURSE.id}/assignments/${assignment.id}`,
+          has_submitted_submissions: false,
+        });
+      });
+    });
+    SHARED_SUBMISSIONS.forEach((submission) => {
+      submissions.push({
+        assignment_id: submission.assignment_id,
+        course_id: SHARED_COURSE.id,
+        student_id: String(submission.student),
+        user_id: submission.student,
+        workflow_state: submission.workflow_state,
+        missing: Boolean(submission.missing),
+        late: false,
+        submitted_at: submission.submitted_at || null,
+        score: submission.score ?? null,
+        grade: submission.grade ?? null,
+      });
+    });
+  }
 
   return {
     canvasPreviewNow: PREVIEW_NOW,
