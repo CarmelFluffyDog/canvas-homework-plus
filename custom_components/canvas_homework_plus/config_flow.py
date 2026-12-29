@@ -42,6 +42,7 @@ from .const import (
     DOMAIN,
     INTEGRATION_NAME,
     MAX_STUDENTS,
+    OBSERVER_TOKEN_HELP_URL,
     OVERDUE_DUE_DATE,
     OVERDUE_HIDDEN,
     OVERDUE_MISSING,
@@ -117,7 +118,12 @@ class HomeworkPlusConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     return await self.async_step_students()
                 return await self.async_step_self()
 
-        return self.async_show_form(step_id="user", data_schema=_login_schema(user_input), errors=errors)
+        return self.async_show_form(
+            step_id="user",
+            data_schema=_login_schema(user_input),
+            errors=errors,
+            description_placeholders={"token_help_url": OBSERVER_TOKEN_HELP_URL},
+        )
 
     async def async_step_students(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         errors: dict[str, str] = {}

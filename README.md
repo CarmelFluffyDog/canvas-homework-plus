@@ -71,7 +71,15 @@ Canvas Homework Plus brings your kids' [Canvas](https://www.instructure.com/canv
 
 Put the parent card on its own dashboard that only parents can see. See [Keeping it parent-only](#keeping-it-parent-only).
 
+<!-- ha-marketplace:exclude-start -->
 ## Quick install
+
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration)
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration)
+
+Click a button above to open **Canvas Homework Plus** in the Marketplace (or HACS on older Home Assistant versions). If it isn't listed yet, Home Assistant offers to add it from the link as a custom repository.
+
+Or add it by hand as a custom repository:
 
 1. In HACS, open the three-dot menu → **Custom repositories**.
 2. Add `https://github.com/CarmelFluffyDog/canvas-homework-plus` and set the type to **Integration**.
@@ -79,6 +87,7 @@ Put the parent card on its own dashboard that only parents can see. See [Keeping
 4. Restart Home Assistant.
 
 HACS installs `custom_components/canvas_homework_plus` from this repository.
+<!-- ha-marketplace:exclude-end -->
 
 ## Set up in 2 minutes
 

@@ -1,12 +1,24 @@
 {
   "domain": "canvas_homework_plus",
   "name": "Canvas Homework Plus",
+  "categories": [
+    "productivity_information.calendars_todos"
+  ],
+  "codeowners": [
+    "@CarmelFluffyDog"
+  ],
   "config_flow": true,
-  "dependencies": ["frontend", "http"],
+  "connectivity": [
+    "cloud"
+  ],
+  "dependencies": [
+    "frontend",
+    "http"
+  ],
   "documentation": "https://github.com/CarmelFluffyDog/canvas-homework-plus",
+  "integration_type": "service",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/CarmelFluffyDog/canvas-homework-plus/issues",
   "requirements": [],
-  "codeowners": ["@CarmelFluffyDog"],
-  "iot_class": "cloud_polling",
-  "version": "1.1.2"
+  "version": "1.1.3"
 }

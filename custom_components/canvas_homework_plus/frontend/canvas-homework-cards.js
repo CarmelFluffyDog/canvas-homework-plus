@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.2";
+const CARD_VERSION = "1.1.3";
 
 /** True when Home Assistant renders this card as a preview in the card picker or editor. */
 function isPickerPreview(el) {
@@ -2862,6 +2862,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.2";
+import "./canvas-grades-parent-card.js?v=1.1.3";
 
 export { CARD_VERSION };

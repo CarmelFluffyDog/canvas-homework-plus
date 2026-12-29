@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Connect to Canvas",
-        "description": "Enter your school's Canvas address and a personal access token. A parent or observer account can create a token in Canvas under Account, then Settings, then New Access Token. The token is stored in Home Assistant and is never written to the log. [How observer accounts create a token](https://community.canvaslms.com/t5/Observer-Guide/How-do-I-manage-API-access-tokens-as-an-observer/ta-p/291)",
+        "description": "Enter your school's Canvas address and a personal access token. A parent or observer account can create a token in Canvas under Account, then Settings, then New Access Token. The token is stored in Home Assistant and is never written to the log. [How observer accounts create a token]({token_help_url})",
         "data": {
           "canvas_url": "Canvas URL",
           "access_token": "Access token"
@@ -38,7 +38,7 @@
           "overdue_mode": "Overdue homework"
         },
         "data_description": {
-          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely.",
+          "overdue_mode": "Show every past-due item, only items Canvas has marked as missing, or hide overdue work entirely.",
           "days_ahead": "How far ahead homework is loaded (default 30, up to 60). The cards show one week at a time; use the arrows to look further ahead."
         }
       },
@@ -87,7 +87,7 @@
           "overdue_mode": "Overdue homework"
         },
         "data_description": {
-          "overdue_mode": "Show every past-due item, only items Canvas flags as missing, or hide overdue work entirely.",
+          "overdue_mode": "Show every past-due item, only items Canvas has marked as missing, or hide overdue work entirely.",
           "days_ahead": "How far ahead homework is loaded (default 30, up to 60). The cards show one week at a time; use the arrows to look further ahead."
         }
       },

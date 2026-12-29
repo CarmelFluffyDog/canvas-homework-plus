@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.helpers import config_validation as cv
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
 from homeassistant.core import CoreState, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 
@@ -10,6 +11,8 @@ from .const import DOMAIN, EVENT_WEEKLY_SUMMARY, PLATFORMS, SERVICE_WEEKLY_SUMMA
 from .coordinator import HomeworkCoordinator
 from .frontend_setup import async_register_cards
 from .grades import build_weekly_summary
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 _STORE = DOMAIN
 _CARDS_FLAG = "cards_registered"
