@@ -103,12 +103,15 @@ course_sort_order: due_date
 | `overdue_cutoff_days` | `5` | How many days back the list still shows overdue work when the integration is set to show every past-due item. |
 | `overdue_mode` | from the integration | Optional card override: `due_date`, `missing`, or `hidden`. |
 | `course_sort_order` | `due_date` | `due_date` or `alphabetical`. |
+| `group_by` | `class` | How the assignment list under the charts is grouped: `class` (under each class) or `day` (by due day, in date order). Also in the visual editor as **Group list by**. |
 | `students` | all, up to 3 | Optional list of student ids or names to show. |
 | `entities` | Canvas sensors | Optional. The cards also accept `students`, `courses`, `assignments`, and `submissions` entity ids. |
 | `student_select` | portrait on, landscape off | When on, tapping a chart or student chip shows only that student's list. |
 | `default_student` | first student | Student id or name selected when nothing is stored for this session. |
 | `fit_viewport` | portrait on, landscape off | Keep the card within the viewport and scroll the assignment list internally. |
 | `overlay_idle_seconds` | `60` | Close the enlarged chart overlay after this many idle seconds. |
+
+**Group list by day.** With `group_by: day`, each student's list is split into one section per due day, in date order within the week you are viewing. Headers read **Today · Tue, Dec 29**, **Tomorrow · Wed, Dec 30**, or **Thu, Dec 31**, and today's and tomorrow's headers use the same red and yellow as the rest of the card. Thick dividers separate the days. On the current week, overdue or missing work appears first under **Past due** or **Missing**, following the integration's overdue setting. Items without a due date, if any are shown, go last under **No due date**. Within a day, assignments are sorted by due time, then class. Each row has a stripe and a small class tag in the class color from the chart, plus the assignment name, due time, and points. Tapping a row still opens its details in place. The enlarged chart's day list shows the same class tags when this option is on.
 
 Each chart shows one Monday–Sunday week (7 bars). Each day shows a point total above the stacked bar. Each day shows a point total above the stacked bar. Thin dividers separate assignments, including two assignments from the same class. Each assignment is a segment sized by `points_possible`. Assignments with no points use a small minimum segment. Class colors stay distinct within each student.
 

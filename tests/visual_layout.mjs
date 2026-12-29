@@ -363,6 +363,106 @@ async function main() {
       );
     }
 
+    // 1.0.7: group_by=day ordering, headers, editor option, expand in place.
+    {
+      const base = "http://127.0.0.1:" + PAGE_PORT + "/preview/index.html?theme=light";
+      const inspect = `(() => {
+        const card = document.querySelector("canvas-homework-landscape, canvas-homework-portrait");
+        const lists = [...card.shadowRoot.querySelectorAll(".chw-list-card")].map((list) => ({
+          student: list.querySelector("h3")?.textContent.trim(),
+          byDay: list.classList.contains("is-by-day"),
+          courses: list.querySelectorAll(".chw-course").length,
+          sections: [...list.querySelectorAll(".chw-day-group")].map((group) => ({
+            key: group.getAttribute("data-day-section"),
+            title: group.querySelector(".chw-day-title")?.textContent.trim(),
+            rows: [...group.querySelectorAll(".chw-row")].map((row) => ({
+              cls: row.querySelector(".chw-class-name")?.textContent.trim(),
+              stripe: row.style.getPropertyValue("--chw-class"),
+              due: row.querySelector(".chw-due")?.textContent.trim(),
+            })),
+          })),
+        }));
+        return lists;
+      })()`;
+      for (const card of ["landscape", "portrait"]) {
+        await open(cdp, `${base}&card=${card}&students=3`,  card === "portrait" ? 1080 : 1920, card === "portrait" ? 1920 : 1080);
+        const byClass = await evaluate(cdp, inspect);
+        if (byClass.some((list) => list.byDay || list.sections.length || !list.courses)) {
+          throw new Error(`group_by default should be class on ${card}: ` + JSON.stringify(byClass));
+        }
+        await open(cdp, `${base}&card=${card}&students=3&group_by=day`, card === "portrait" ? 1080 : 1920, card === "portrait" ? 1920 : 1080);
+        const byDay = await evaluate(cdp, inspect);
+        if (!byDay.length) throw new Error("group_by=day: no lists on " + card);
+        for (const list of byDay) {
+          if (!list.byDay || list.courses) throw new Error(`group_by=day not applied on ${card}: ` + JSON.stringify(list));
+          const keys = list.sections.map((s) => s.key);
+          const dated = keys.filter((k) => k !== "past" && k !== "undated");
+          if (dated.join() !== [...dated].sort().join()) throw new Error("day sections out of order: " + keys.join());
+          if (keys.includes("past") && keys[0] !== "past") throw new Error("past due section not first: " + keys.join());
+          if (keys.includes("undated") && keys[keys.length - 1] !== "undated") throw new Error("undated section not last");
+          for (const section of list.sections) {
+            if (!section.rows.length) throw new Error("empty day section " + section.key);
+            if (section.rows.some((row) => !row.cls || !row.stripe)) throw new Error("day row missing class tag or color");
+          }
+        }
+        const maya = byDay.find((list) => list.student === "Maya Chen");
+        const titles = maya.sections.map((s) => s.title);
+        if (titles[0] !== "Missing") throw new Error("Maya first section should be Missing: " + titles.join(" | "));
+        if (titles[1] !== "Today · Tue, Dec 29") throw new Error("Maya today header wrong: " + titles.join(" | "));
+        if (titles[2] !== "Tomorrow · Wed, Dec 30") throw new Error("Maya tomorrow header wrong: " + titles.join(" | "));
+        if (!titles.includes("Thu, Dec 31")) throw new Error("Maya missing Thu header: " + titles.join(" | "));
+        const ids = await evaluate(cdp, `[...document.querySelector("canvas-homework-${card}").shadowRoot.querySelectorAll(".chw-lists [data-assignment-id], .chw-list-scroll [data-assignment-id]")].map((b) => b.getAttribute("data-assignment-id"))`);
+        if (new Set(ids).size !== ids.length) throw new Error("duplicate rows in day mode on " + card);
+        console.log(`checked group_by=day on ${card}: ${byDay.map((l) => l.student + " [" + l.sections.map((s) => s.title).join(", ") + "]").join(" ; ")}`);
+      }
+      // Next week: no past-due section, headers are plain dates.
+      await open(cdp, `${base}&card=landscape&students=3&group_by=day&week=1`, 1920, 1080);
+      const next = await evaluate(cdp, inspect);
+      for (const list of next) {
+        if (list.sections.some((s) => s.key === "past" || /Today|Tomorrow/.test(s.title))) {
+          throw new Error("next week day sections wrong: " + JSON.stringify(list.sections.map((s) => s.title)));
+        }
+      }
+      console.log("checked group_by=day next week: " + next.map((l) => l.sections.map((s) => s.title).join(", ")).join(" ; "));
+      // Expand in place in day mode keeps scroll.
+      await open(cdp, `${base}&card=landscape&students=2&group_by=day`, 1280, 700);
+      const target = await evaluate(cdp, `(() => {
+        const card = document.querySelector("canvas-homework-landscape");
+        const rows = [...card.shadowRoot.querySelectorAll(".chw-day-group .chw-row-btn")];
+        const btn = rows[rows.length - 1];
+        btn.scrollIntoView({ block: "center" });
+        const rect = btn.getBoundingClientRect();
+        return { id: btn.getAttribute("data-assignment-id"), scroll: window.scrollY, x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      await sleep(300);
+      const before = await evaluate(cdp, "window.scrollY");
+      await cdp.send("Input.dispatchMouseEvent", { type: "mousePressed", x: target.x, y: target.y, button: "left", clickCount: 1 });
+      await cdp.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: target.x, y: target.y, button: "left", clickCount: 1 });
+      await sleep(400);
+      const after = await evaluate(cdp, `(() => {
+        const card = document.querySelector("canvas-homework-landscape");
+        const btn = card.shadowRoot.querySelector('[data-assignment-id="' + CSS.escape(${JSON.stringify(target.id)}) + '"]');
+        const row = btn && btn.closest(".chw-row");
+        return { scroll: window.scrollY, expanded: btn && btn.getAttribute("aria-expanded"), detail: !!(row && row.querySelector(".chw-detail")), day: !!(row && row.classList.contains("is-day")) };
+      })()`);
+      if (after.expanded !== "true" || !after.detail || !after.day) throw new Error("day mode expand failed: " + JSON.stringify(after));
+      if (Math.abs(after.scroll - before) > 5) throw new Error(`day mode expand moved scroll from ${before} to ${after.scroll}`);
+      console.log(`checked day mode expand keeps scroll: before ${before}, after ${after.scroll}`);
+      // Editor option.
+      await open(cdp, `${base}&card=landscape&editor=1`, 720, 900);
+      const editor = await evaluate(cdp, `(() => {
+        const ed = document.querySelector("canvas-homework-card-editor");
+        const sel = ed.shadowRoot.querySelector('select[data-key="group_by"]');
+        if (!sel) return null;
+        const label = sel.closest("label")?.childNodes[0]?.textContent.trim();
+        return { label, options: [...sel.options].map((o) => o.value + "=" + o.textContent), value: sel.value };
+      })()`);
+      if (!editor || editor.label !== "Group list by" || editor.options.join() !== "class=Class,day=Day" || editor.value !== "class") {
+        throw new Error("editor group_by option wrong: " + JSON.stringify(editor));
+      }
+      console.log("checked editor Group list by: " + JSON.stringify(editor));
+    }
+
     for (const shot of CONFIG_SHOTS) {
       await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
       const step = await evaluate(cdp, "window.__PREVIEW_STEP");

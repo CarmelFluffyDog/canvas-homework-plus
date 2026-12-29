@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.0.3";
+const CARD_VERSION = "1.0.7";
 const OVERDUE_DUE_DATE = "due_date";
 const OVERDUE_MISSING = "missing";
 const OVERDUE_HIDDEN = "hidden";
@@ -596,6 +596,12 @@ function normalizeModel(hass, config, now, requestedWeek = 0) {
     });
     coursesForStudent.forEach((course) => {
       course.color = colorsByCourse.get(String(course.id)) || course.color;
+      course.assignments.forEach((assignment) => {
+        assignment.course_color = course.color;
+      });
+    });
+    studentAll.forEach((assignment) => {
+      assignment.course_color = colorFor(assignment);
     });
 
     const legendMap = new Map();
@@ -638,6 +644,7 @@ function normalizeModel(hass, config, now, requestedWeek = 0) {
     return {
       ...student,
       courses: coursesForStudent,
+      listAssignments,
       days,
       maxTotal,
       legend: [...legendMap.entries()].map(([name, color]) => ({ name, color })),
@@ -867,13 +874,121 @@ function renderEmptyWeek(student, model) {
     </div>`;
 }
 
-function renderStudentList(student, today, expandedId, model = null) {
+function groupByFrom(config) {
+  return config?.group_by === "day" ? "day" : "class";
+}
+
+function dayHeaderLabel(date, today) {
+  const stamp = date.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  if (dayKey(date) === dayKey(today)) return `Today · ${stamp}`;
+  if (dayKey(date) === dayKey(addDays(today, 1))) return `Tomorrow · ${stamp}`;
+  return stamp;
+}
+
+function byTimeThenClass(a, b) {
+  const at = a.due ? a.due.getTime() : Infinity;
+  const bt = b.due ? b.due.getTime() : Infinity;
+  return (
+    at - bt ||
+    String(a.course_name).localeCompare(String(b.course_name)) ||
+    String(a.name).localeCompare(String(b.name))
+  );
+}
+
+// Day mode sections: past due / missing first (current week only, already
+// filtered by the overdue setting), then each due day in order, undated last.
+function daySections(student, today) {
+  const items = student.listAssignments || student.courses.flatMap((course) => course.assignments);
+  const past = [];
+  const undated = [];
+  const byDay = new Map();
+  items.forEach((assignment) => {
+    if (!assignment.due) {
+      undated.push(assignment);
+      return;
+    }
+    const date = startOfDay(assignment.due);
+    if (date < today) {
+      past.push(assignment);
+      return;
+    }
+    const key = dayKey(date);
+    if (!byDay.has(key)) byDay.set(key, { key, date, items: [] });
+    byDay.get(key).items.push(assignment);
+  });
+  const sections = [];
+  if (past.length) {
+    const allMissing = past.every((assignment) => assignment.missing);
+    sections.push({
+      key: "past",
+      kind: "past",
+      title: allMissing || student.overdueMode === OVERDUE_MISSING ? "Missing" : "Past due",
+      items: past.sort(byTimeThenClass),
+    });
+  }
+  [...byDay.values()]
+    .sort((a, b) => a.date - b.date)
+    .forEach((day) => {
+      const kind =
+        dayKey(day.date) === dayKey(today) ? "today" : dayKey(day.date) === dayKey(addDays(today, 1)) ? "tomorrow" : "later";
+      sections.push({ key: day.key, kind, title: dayHeaderLabel(day.date, today), items: day.items.sort(byTimeThenClass) });
+    });
+  if (undated.length) {
+    sections.push({ key: "undated", kind: "undated", title: "No due date", items: undated.sort(byTimeThenClass) });
+  }
+  return sections;
+}
+
+function renderDayAssignment(assignment, today, expandedId, sectionKind) {
+  const tone = dueTone(assignment, today);
+  const expanded = isExpanded(assignment, expandedId);
+  const color = assignment.course_color || "var(--chw-muted)";
+  let when = "";
+  if (tone === "missing") when = "Missing";
+  else if (tone === "overdue") when = assignment.due ? `Overdue · ${shortDueDate(assignment.due)}` : "Overdue";
+  else if (!assignment.due) when = "No due date";
+  else if (sectionKind === "past") when = shortDueDate(assignment.due);
+  else when = formatTime(assignment.due);
+  return `
+    <article class="chw-row is-day tone-${tone}${expanded ? " is-open" : ""}" style="--chw-class:${escapeHtml(color)}">
+      <button class="chw-row-btn" type="button" data-assignment-id="${escapeHtml(assignment.row_key ?? assignment.id)}" aria-expanded="${expanded ? "true" : "false"}">
+        <span class="chw-class-tag"><span class="chw-class-dot" style="background:${escapeHtml(color)}"></span><span class="chw-class-name">${escapeHtml(assignment.course_name || "Class")}</span></span>
+        <span class="chw-due">${escapeHtml(when)}</span>
+        <span class="chw-name">${escapeHtml(assignment.name || "Assignment")}</span>
+        <span class="chw-points">${escapeHtml(formatPoints(assignment))}</span>
+      </button>
+      ${expanded ? renderAssignmentDetail(assignment) : ""}
+    </article>`;
+}
+
+function renderStudentList(student, today, expandedId, model = null, groupBy = "class") {
   if (!student.courses.length) {
     return `
       <section class="chw-list-card">
         <h3>${escapeHtml(student.fullName)}</h3>
         ${model ? renderEmptyWeek(student, model) : `<p class="chw-empty">No upcoming homework.</p>`}
       </section>`;
+  }
+
+  if (groupBy === "day") {
+    const sections = daySections(student, today)
+      .map((section) => {
+        const points = section.items.reduce((sum, assignment) => sum + assignmentPoints(assignment), 0);
+        const rows = section.items
+          .map((assignment) => renderDayAssignment(assignment, today, expandedId, section.kind))
+          .join("");
+        return `
+        <div class="chw-day-group is-${section.kind}" data-day-section="${escapeHtml(section.key)}">
+          <h4 class="chw-day-head"><span class="chw-day-title">${escapeHtml(section.title)}</span><span class="chw-day-meta">${section.items.length} · ${escapeHtml(formatDayTotal(points))} pts</span></h4>
+          ${rows}
+        </div>`;
+      })
+      .join("");
+    return `
+    <section class="chw-list-card is-by-day">
+      <h3>${escapeHtml(student.fullName)}</h3>
+      ${sections}
+    </section>`;
   }
 
   const courses = student.courses
@@ -1158,6 +1273,53 @@ function cardStyles(layout) {
       font-size: ${portrait ? "1.02rem" : "0.9rem"};
     }
     .chw-points { color: var(--chw-muted); font-size: ${portrait ? "0.88rem" : "0.75rem"}; white-space: nowrap; }
+    .chw-day-group {
+      margin-top: 14px;
+      padding-top: 12px;
+      border-top: 3px solid color-mix(in srgb, var(--chw-text) 16%, var(--chw-bg));
+    }
+    .chw-day-group:first-of-type { margin-top: 10px; padding-top: 0; border-top: 0; }
+    .chw-day-head {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin: 0 0 8px;
+      padding: ${portrait ? "7px 12px" : "5px 10px"};
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--chw-text) 7%, var(--chw-bg));
+      font-size: ${portrait ? "1.18rem" : "1rem"};
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .chw-day-meta { color: var(--chw-muted); font-size: ${portrait ? "0.86rem" : "0.74rem"}; font-weight: 550; white-space: nowrap; }
+    .chw-day-group.is-today .chw-day-head { background: var(--chw-today-bg); color: var(--chw-today); box-shadow: inset 5px 0 0 var(--chw-today); }
+    .chw-day-group.is-tomorrow .chw-day-head { background: var(--chw-tomorrow-bg); color: var(--chw-tomorrow); box-shadow: inset 5px 0 0 #d4a017; }
+    .chw-day-group.is-past .chw-day-head { background: var(--chw-overdue-bg); color: var(--chw-overdue); box-shadow: inset 5px 0 0 var(--chw-overdue); }
+    .chw-row.is-day { border-left: 6px solid var(--chw-class, var(--chw-muted)); }
+    .chw-row.is-day.tone-today, .chw-row.is-day.tone-tomorrow { background: color-mix(in srgb, var(--chw-text) 4%, var(--chw-bg)); }
+    .chw-row.is-day .chw-row-btn {
+      grid-template-columns: minmax(0, 1fr) auto;
+      grid-template-areas: "class due" "name points";
+      row-gap: 2px;
+      column-gap: 10px;
+    }
+    .chw-row.is-day .chw-class-tag {
+      grid-area: class;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      color: var(--chw-muted);
+      font-size: ${portrait ? "0.84rem" : "0.74rem"};
+      font-weight: 600;
+    }
+    .chw-class-dot { width: 10px; height: 10px; border-radius: 50%; flex: 0 0 auto; }
+    .chw-class-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .chw-row.is-day .chw-due { grid-area: due; text-align: right; white-space: nowrap; }
+    .chw-row.is-day .chw-name { grid-area: name; font-weight: 550; }
+    .chw-row.is-day .chw-points { grid-area: points; text-align: right; }
+    .chw-dialog-day .chw-row.is-day .chw-class-tag { font-size: 0.9rem; }
     .chw-detail {
       padding: 0 12px 12px 14px;
       color: var(--chw-text);
@@ -1380,6 +1542,8 @@ function cardStyles(layout) {
     .layout-landscape.students-2 .chw-row-btn { grid-template-columns: minmax(0, 1fr) auto; }
     .layout-landscape.students-3 .chw-due,
     .layout-landscape.students-2 .chw-due { grid-column: 1 / -1; }
+    .layout-landscape.students-3 .chw-row.is-day .chw-due,
+    .layout-landscape.students-2 .chw-row.is-day .chw-due { grid-column: auto; grid-area: due; }
     .layout-landscape.students-3 .chw-row-btn,
     .layout-landscape.students-2 .chw-row-btn { row-gap: 2px; }
     .chw-name {
@@ -1653,7 +1817,13 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
 function renderOverlay(model, student, options) {
   const day = student.days.find((item) => item.key === options.dayKey) || null;
   const dayRows = day
-    ? day.assignments.map((assignment) => renderAssignment(assignment, model.today, options.expandedId)).join("")
+    ? day.assignments
+        .map((assignment) =>
+          options.groupBy === "day"
+            ? renderDayAssignment(assignment, model.today, options.expandedId, "overlay")
+            : renderAssignment(assignment, model.today, options.expandedId)
+        )
+        .join("")
     : `<p class="chw-empty">Tap a bar to see that day's assignments.</p>`;
   const dayTitle = day
     ? `${day.label} · ${day.date.toLocaleDateString(undefined, { month: "short", day: "numeric" })} · ${formatDayTotal(day.pointsTotal)} pts`
@@ -2392,9 +2562,9 @@ class CanvasHomeworkCard extends HTMLElement {
         <div class="${fitViewport ? "chw-list-scroll" : "chw-lists"}">${
           fitViewport
             ? `<div class="chw-lists">${listStudents
-                .map((student) => renderStudentList(student, model.today, this._expandedId, model))
+                .map((student) => renderStudentList(student, model.today, this._expandedId, model, groupByFrom(this._config)))
                 .join("")}</div>`
-            : listStudents.map((student) => renderStudentList(student, model.today, this._expandedId, model)).join("")
+            : listStudents.map((student) => renderStudentList(student, model.today, this._expandedId, model, groupByFrom(this._config))).join("")
         }</div>`
       : `<p class="chw-empty">No Canvas students found. Check the integration sensors.</p>`;
 
@@ -2406,6 +2576,7 @@ class CanvasHomeworkCard extends HTMLElement {
           openClass: this._overlayShown && !this._overlayAnimateIn,
           chartSize: this._overlayChartSizeHint || undefined,
           model,
+          groupBy: groupByFrom(this._config),
         })
       : "";
 
@@ -2560,6 +2731,13 @@ class CanvasHomeworkCardEditor extends HTMLElement {
         <label>Card title
           <input data-key="title" type="text" value="${escapeHtml(config.title ?? "Canvas Homework")}">
           <span class="hint">Leave blank to hide the title.</span>
+        </label>
+        <label>Group list by
+          <select data-key="group_by">
+            <option value="class" ${config.group_by !== "day" ? "selected" : ""}>Class</option>
+            <option value="day" ${config.group_by === "day" ? "selected" : ""}>Day</option>
+          </select>
+          <span class="hint">Class keeps assignments under each class. Day groups them by due date, with the class shown on each row.</span>
         </label>
         <label>Order classes by
           <select data-key="course_sort_order">

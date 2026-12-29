@@ -91,6 +91,7 @@
         title: layout === "portrait" ? "Homework this week" : "Canvas Homework",
         overdue_cutoff_days: 5,
         course_sort_order: "due_date",
+        group_by: params.get("group_by") === "day" ? "day" : "class",
         fit_viewport: params.get("shot") === "1" ? true : undefined,
         viewport_height: layout === "portrait" || params.get("shot") === "1" ? "100dvh" : undefined,
       });
