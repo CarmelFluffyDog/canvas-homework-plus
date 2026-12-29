@@ -161,6 +161,8 @@ def extract_course_grades(
                         else (f"{score:.1f}%" if score is not None else "No grade yet")
                     ),
                     "trend_7d": None,
+                    "trend_21d": None,
+                    "trend_21d_since": None,
                     "trend_30d": None,
                     "history": [],
                 }
@@ -219,6 +221,9 @@ def record_daily_snapshot(
         rec["history"] = ordered
         rec["trend_7d"] = compute_trend_delta(ordered, 7, current_day)
         rec["trend_30d"] = compute_trend_delta(ordered, 30, current_day)
+        delta_21d, since_21d = compute_rolling_trend(ordered, 21, current_day)
+        rec["trend_21d"] = delta_21d
+        rec["trend_21d_since"] = since_21d
 
     return {"snapshots": snapshots}
 
@@ -258,6 +263,45 @@ def compute_trend_delta(
     if base_score is None:
         return None
     return round(latest_score - base_score, 1)
+
+
+def compute_rolling_trend(
+    points: list[dict[str, Any]],
+    days: int,
+    today: date | None = None,
+) -> tuple[float | None, str | None]:
+    """Rolling delta over ~days.
+
+    Returns (delta, since_date). When fewer than `days` of history exist, the
+    oldest available snapshot is the baseline and since_date is its ISO date so
+    the UI can show a "since <date>" hint. since_date is None for a full window.
+    """
+    if not points or len(points) < 2:
+        return None, None
+    current_day = today or datetime.now(timezone.utc).date()
+    latest = points[-1]
+    latest_score = _to_float(latest.get("score"))
+    latest_date = _parse_iso_date(str(latest.get("date") or ""))
+    if latest_score is None or latest_date is None:
+        return None, None
+    target = current_day - timedelta(days=days)
+    before_or_on = [
+        pt for pt in points[:-1]
+        if (_parse_iso_date(str(pt.get("date") or "")) or current_day) <= target
+    ]
+    since = None
+    if before_or_on:
+        baseline = before_or_on[-1]
+    else:
+        baseline = points[0]
+        base_date = _parse_iso_date(str(baseline.get("date") or ""))
+        if base_date is None or base_date >= latest_date:
+            return None, None
+        since = base_date.isoformat()
+    base_score = _to_float(baseline.get("score"))
+    if base_score is None:
+        return None, None
+    return round(latest_score - base_score, 1), since
 
 
 def _clean_comments(submission: dict[str, Any]) -> list[dict[str, Any]]:
@@ -705,17 +749,24 @@ def build_weekly_summary(
         avg = summary.get("overall_average")
 
         s_grades = [g for g in course_grades if str(g.get("student_id")) == sid]
+        def _trend_value(g):
+            val = g.get("trend_21d")
+            if val is None:
+                val = g.get("trend_7d")
+            return None if val is None else float(val)
+
         changes = [
             {
                 "course_name": g["course_name"],
                 "current_score": g["current_score"],
                 "current_grade": g.get("current_grade"),
-                "trend_7d": g["trend_7d"],
+                "trend_21d": _trend_value(g),
+                "trend_21d_since": g.get("trend_21d_since"),
             }
             for g in s_grades
-            if g.get("trend_7d") is not None and abs(float(g["trend_7d"])) >= 0.1
+            if _trend_value(g) is not None and abs(_trend_value(g)) >= 0.1
         ]
-        changes.sort(key=lambda row: abs(float(row["trend_7d"])), reverse=True)
+        changes.sort(key=lambda row: abs(float(row["trend_21d"])), reverse=True)
 
         s_missing = [m for m in missing_work if str(m.get("student_id")) == sid]
         next_week_big = [
@@ -731,12 +782,12 @@ def build_weekly_summary(
         lines = [f"{name}" + (f" (Avg {avg:.1f}%)" if avg is not None else "")]
         if changes:
             moved = ", ".join(
-                f"{c['course_name']} {'+' if c['trend_7d'] > 0 else ''}{c['trend_7d']:.1f}% (now {c['current_score']:.1f}%)"
+                f"{c['course_name']} {'+' if c['trend_21d'] > 0 else ''}{c['trend_21d']:.1f}% (now {c['current_score']:.1f}%)"
                 for c in changes[:4]
             )
-            lines.append(f"  Grade changes: {moved}")
+            lines.append(f"  Grade changes (3-week trend): {moved}")
         else:
-            lines.append("  Grade changes: Steady this week")
+            lines.append("  Grade changes: Steady over the last 3 weeks")
 
         if s_missing:
             pts = int(round(sum(float(m.get("points_possible") or 0) for m in s_missing)))

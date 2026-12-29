@@ -165,7 +165,7 @@ It includes:
 
 - **Student switcher chips** (automatically hidden when tracking one student)
 - **Grade radar chart** showing current percentages across classes (falls back to a horizontal bar chart when fewer than 3 classes have grades)
-- **Class grade tiles** with letter grade, percentage, 7-day trend delta, and a sparkline built from daily snapshots (up to 120 days stored locally in Home Assistant)
+- **Class grade tiles** with letter grade, percentage, 3-week (21-day) trend delta, and a sparkline of the last 21 days built from daily snapshots (up to 120 days stored locally in Home Assistant)
 - **Recently graded feed** (newest first) with expandable teacher comments and automatic low-score flags (below your threshold, default 70%, or 15+ points below that class's current average)
 - **Missing work** sorted by points at stake, showing how many days late each item is
 - **Big ones coming up** highlighting the highest-point assignments, tests, quizzes, exams, and projects due in the next two weeks
@@ -188,7 +188,7 @@ Put `custom:canvas-grades-parent` on a dedicated Home Assistant dashboard rather
 | `sensor.canvas_submissions` | Submitted work and grades |
 | `sensor.canvas_homework_events` | Per-student assignment tracking |
 | `sensor.canvas_grades` | Combined parent grades snapshot (course grades, trends, recently graded, missing work, upcoming big items) |
-| `sensor.canvas_grade_<student>_<course>` | Per-student, per-course current percentage (`%`) with letter grade and 7-day / 30-day trend attributes |
+| `sensor.canvas_grade_<student>_<course>` | Per-student, per-course current percentage (`%`) with letter grade and 7-day / 21-day / 30-day trend attributes |
 | `sensor.canvas_grade_summary_<student>` | Per-student overall average (`%`), missing count, missing points, and recently graded count |
 | `sensor.canvas_grade_events` | Tracks posted grades and course grade changes |
 

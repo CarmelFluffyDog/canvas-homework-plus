@@ -3,7 +3,7 @@
  *
  * Registered as: custom:canvas-grades-parent
  * Parent-oriented view: grade radar (with <3 class bar fallback), class grade
- * tiles with sparklines & 7d deltas, recently graded feed with expandable
+ * tiles with sparklines & 3-week (21-day) deltas, recently graded feed with expandable
  * teacher comments & low-score flags, missing work, and upcoming big items.
  *
  * No external libraries or CDN imports. Inline SVG + bundled Lexend font.
@@ -118,7 +118,28 @@ function isLowScore(item, threshold) {
   return false;
 }
 
+// Keep only snapshots from the last `days` days (relative to the newest snapshot).
+function recentHistory(history, days = 21) {
+  if (!Array.isArray(history) || !history.length) return [];
+  const dated = history.filter((pt) => pt && pt.date);
+  if (dated.length !== history.length) return history.slice(-days);
+  const last = new Date(`${String(history[history.length - 1].date).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(last.getTime())) return history;
+  const cutoff = last.getTime() - days * 86400000;
+  return history.filter((pt) => {
+    const d = new Date(`${String(pt.date).slice(0, 10)}T00:00:00`);
+    return !Number.isNaN(d.getTime()) && d.getTime() >= cutoff;
+  });
+}
+
+function formatSinceDate(iso) {
+  const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(d.getTime())) return String(iso);
+  return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+}
+
 function renderSparkline(history, color) {
+  history = recentHistory(history, 21);
   if (!Array.isArray(history) || history.length < 2) {
     return '<div class="cgp-spark-empty">Building trend…</div>';
   }
@@ -189,13 +210,13 @@ function renderRadar(gradedCourses, accent) {
   const items = gradedCourses.slice(0, 9);
   const n = items.length;
   const W = 460;
-  const H = 366;
+  const H = 400;
   const cx = 230;
-  const cy = 188;
-  const R = 110;
+  const cy = 200;
+  const R = 182;
   const rings = [60, 70, 80, 90, 100];
 
-  // Map 50..100 onto 0.08..1.0 radius so typical grades (60-100) have clear visual separation.
+  // Map 50..100 onto 0.1..1.0 radius so typical grades (60-100) have clear visual separation.
   const radiusFor = (score) => {
     const clamped = Math.max(50, Math.min(100, Number(score) || 50));
     const ratio = 0.1 + ((clamped - 50) / 50) * 0.9;
@@ -229,8 +250,8 @@ function renderRadar(gradedCourses, accent) {
   const ringLabels = rings
     .map((val) => {
       const rr = radiusFor(val);
-      const y = cy - rr + 3;
-      return `<text x="${cx + 5}" y="${y.toFixed(1)}" class="cgp-radar-tick">${val}</text>`;
+      const y = cy - rr + 4;
+      return `<text x="${cx + 6}" y="${y.toFixed(1)}" class="cgp-radar-tick">${val}</text>`;
     })
     .join("");
 
@@ -244,41 +265,105 @@ function renderRadar(gradedCourses, accent) {
   const dots = dataCoords
     .map(
       ([x, y], idx) =>
-        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="5" fill="${items[idx]._color}" stroke="var(--cgp-surface)" stroke-width="2"></circle>`
+        `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="6.5" fill="${items[idx]._color}" stroke="var(--cgp-surface)" stroke-width="2.5"></circle>`
     )
     .join("");
 
+  // HTML labels (not SVG text) so type stays legible in CSS px and scales with the card.
   const labels = items
     .map((c, idx) => {
       const a = angleFor(idx);
       const cos = Math.cos(a);
       const sin = Math.sin(a);
-      const labelR = R + 22;
-      const lx = cx + labelR * cos;
-      const ly = cy + labelR * sin;
-      let anchor = "middle";
-      if (cos > 0.22) anchor = "start";
-      else if (cos < -0.22) anchor = "end";
-      const dyName = sin < -0.6 ? -14 : sin > 0.6 ? 12 : -2;
-      const dyVal = dyName + 15;
-      const shortName = truncate(c.course_name, n >= 7 ? 13 : 16);
+      const labelR = R + 16;
+      const lx = ((cx + labelR * cos) / W) * 100;
+      const ly = ((cy + labelR * sin) / H) * 100;
+      let tx = "-50%";
+      let ty = "-50%";
+      let align = "center";
+      if (cos > 0.25) {
+        tx = "0%";
+        align = "left";
+      } else if (cos < -0.25) {
+        tx = "-100%";
+        align = "right";
+      }
+      if (Math.abs(cos) <= 0.25) ty = sin < 0 ? "-100%" : "0%";
+      const lines = radarLabelLines(c.course_name);
       return `
-        <g class="cgp-radar-label">
-          <text x="${lx.toFixed(1)}" y="${(ly + dyName).toFixed(1)}" text-anchor="${anchor}" class="cgp-radar-course" fill="${c._color}">${esc(shortName)}</text>
-          <text x="${lx.toFixed(1)}" y="${(ly + dyVal).toFixed(1)}" text-anchor="${anchor}" class="cgp-radar-pct">${fmtScore(c.current_score)}%${c.current_grade ? " · " + esc(c.current_grade) : ""}</text>
-        </g>`;
+        <div class="cgp-radar-label" style="left:${lx.toFixed(2)}%;top:${ly.toFixed(2)}%;transform:translate(${tx},${ty});text-align:${align}">
+          <span class="cgp-radar-course" style="color:${c._color}">${lines.map((l) => esc(l)).join("<br>")}</span>
+          <span class="cgp-radar-pct">${fmtScore(c.current_score)}%${c.current_grade ? " · " + esc(c.current_grade) : ""}</span>
+        </div>`;
     })
     .join("");
 
   return `
-    <svg class="cgp-radar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Course grade radar chart">
-      ${ringPolys}
-      ${spokes}
-      <polygon points="${dataPoly}" fill="${accent}" fill-opacity="0.22" stroke="${accent}" stroke-width="2.8" stroke-linejoin="round"></polygon>
-      ${ringLabels}
-      ${dots}
+    <div class="cgp-radar-stage">
+      <svg class="cgp-radar-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Course grade radar chart">
+        ${ringPolys}
+        ${spokes}
+        <polygon points="${dataPoly}" fill="${accent}" fill-opacity="0.22" stroke="${accent}" stroke-width="3.2" stroke-linejoin="round"></polygon>
+        ${ringLabels}
+        ${dots}
+      </svg>
       ${labels}
-    </svg>`;
+    </div>`;
+}
+
+const RADAR_ABBREV = {
+  physical: "Phys.",
+  education: "Ed.",
+  science: "Sci.",
+  sciences: "Sci.",
+  history: "Hist.",
+  mathematics: "Math",
+  literature: "Lit.",
+  language: "Lang.",
+  studies: "Stud.",
+  technology: "Tech.",
+  computer: "Comp.",
+  advanced: "Adv.",
+  introduction: "Intro",
+  economics: "Econ.",
+  government: "Gov.",
+  environmental: "Env.",
+  american: "Amer.",
+  chemistry: "Chem.",
+  biology: "Bio.",
+  engineering: "Eng.",
+};
+
+// Wrap a course name onto at most two lines instead of truncating with an ellipsis.
+function radarLabelLines(name, maxChars = 13) {
+  const raw = String(name || "").trim();
+  if (!raw) return [""];
+  if (raw.length <= maxChars) return [raw];
+  const wrap = (words) => {
+    const lines = [];
+    let cur = "";
+    for (const w of words) {
+      const cand = cur ? `${cur} ${w}` : w;
+      if (cand.length <= maxChars || !cur) {
+        cur = cand;
+      } else {
+        lines.push(cur);
+        cur = w;
+      }
+    }
+    if (cur) lines.push(cur);
+    return lines;
+  };
+  let words = raw.split(/\s+/);
+  let lines = wrap(words);
+  if (lines.length > 2 || lines.some((l) => l.length > maxChars)) {
+    words = words.map((w) => RADAR_ABBREV[w.toLowerCase()] || w);
+    lines = wrap(words);
+  }
+  if (lines.length > 2) {
+    lines = [lines[0], lines.slice(1).join(" ")];
+  }
+  return lines;
 }
 
 function parentStyles() {
@@ -310,10 +395,18 @@ function parentStyles() {
       display: block;
       background: var(--cgp-bg);
       color: var(--cgp-text);
-      padding: clamp(14px, 2vw, 22px);
+      padding: clamp(14px, 1.4cqw, 28px);
       border-radius: var(--ha-card-border-radius, 16px);
       box-sizing: border-box;
       container-type: inline-size;
+      /* Type scale shared with the homework cards: scales with card width. */
+      --cgp-fs-title: clamp(1.55rem, 1.05rem + 1.35cqw, 2.7rem);
+      --cgp-fs-section: clamp(1.15rem, 0.9rem + 0.7cqw, 1.8rem);
+      --cgp-fs-name: clamp(1.02rem, 0.86rem + 0.48cqw, 1.5rem);
+      --cgp-fs-meta: clamp(0.88rem, 0.76rem + 0.3cqw, 1.15rem);
+      --cgp-fs-letter: clamp(1.9rem, 1.3rem + 1.15cqw, 2.5rem);
+      --cgp-fs-score: clamp(1.15rem, 0.9rem + 0.65cqw, 1.8rem);
+      --cgp-fs-radar: clamp(0.95rem, 0.7rem + 0.5cqw, 1.35rem);
     }
     * { box-sizing: border-box; }
     .cgp-header {
@@ -334,7 +427,7 @@ function parentStyles() {
     }
     .cgp-title {
       margin: 0;
-      font-size: clamp(1.2rem, 2.2cqw, 1.55rem);
+      font-size: var(--cgp-fs-title);
       font-weight: 800;
       letter-spacing: -0.02em;
       line-height: 1.15;
@@ -348,9 +441,9 @@ function parentStyles() {
       display: inline-flex;
       align-items: center;
       gap: 5px;
-      padding: 3px 10px;
+      padding: 4px 13px;
       border-radius: 999px;
-      font-size: 0.78rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 700;
       background: var(--cgp-surface-strong);
       color: var(--cgp-text);
@@ -369,13 +462,13 @@ function parentStyles() {
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      padding: 8px 14px;
+      padding: 9px 18px;
       border-radius: 999px;
       border: 1.5px solid var(--cgp-line);
       background: var(--cgp-surface);
       color: var(--cgp-text);
       font-family: inherit;
-      font-size: 0.9rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 700;
       cursor: pointer;
       transition: transform 0.12s ease, background 0.12s ease, border-color 0.12s ease;
@@ -387,7 +480,7 @@ function parentStyles() {
       color: #ffffff;
     }
     .cgp-chip-avg {
-      font-size: 0.78rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 700;
       opacity: 0.85;
       padding: 1px 6px;
@@ -397,8 +490,8 @@ function parentStyles() {
 
     .cgp-top-grid {
       display: grid;
-      grid-template-columns: minmax(320px, 430px) minmax(0, 1fr);
-      gap: 16px;
+      grid-template-columns: minmax(420px, 0.82fr) minmax(0, 1.18fr);
+      gap: clamp(14px, 1cqw, 22px);
       margin-bottom: 16px;
       align-items: stretch;
     }
@@ -408,7 +501,7 @@ function parentStyles() {
     .cgp-bottom-grid {
       display: grid;
       grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
-      gap: 16px;
+      gap: clamp(14px, 1cqw, 22px);
       align-items: start;
     }
     .cgp-bottom-grid.is-single {
@@ -417,7 +510,7 @@ function parentStyles() {
     .cgp-side-stack {
       display: flex;
       flex-direction: column;
-      gap: 16px;
+      gap: clamp(14px, 1cqw, 22px);
       min-width: 0;
     }
 
@@ -425,7 +518,7 @@ function parentStyles() {
       background: var(--cgp-surface);
       border: 1px solid var(--cgp-line);
       border-radius: 14px;
-      padding: 14px 16px;
+      padding: clamp(12px, 1cqw, 22px) clamp(14px, 1.1cqw, 24px);
       min-width: 0;
     }
     .cgp-panel-head {
@@ -437,29 +530,64 @@ function parentStyles() {
     }
     .cgp-panel-title {
       margin: 0;
-      font-size: 0.98rem;
+      white-space: nowrap;
+      font-size: var(--cgp-fs-section);
       font-weight: 800;
       letter-spacing: -0.01em;
     }
     .cgp-panel-sub {
-      font-size: 0.76rem;
+      font-size: var(--cgp-fs-meta);
+      text-align: right;
       font-weight: 600;
       color: var(--cgp-muted);
     }
 
     /* Radar */
+    .cgp-panel[data-section="radar"] {
+      display: flex;
+      flex-direction: column;
+    }
     .cgp-radar-wrap {
+      flex: 1;
       display: flex;
       align-items: center;
       justify-content: center;
       min-height: 290px;
+      container-type: inline-size;
+    }
+    /* Stage leaves side gutters for the HTML labels. */
+    .cgp-radar-stage {
+      position: relative;
+      width: 74%;
+      max-width: 820px;
     }
     .cgp-radar-svg {
       width: 100%;
-      max-width: 440px;
       height: auto;
       display: block;
       overflow: visible;
+    }
+    .cgp-radar-label {
+      position: absolute;
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+      line-height: 1.12;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    .cgp-radar-label .cgp-radar-course {
+      display: block;
+      font-size: var(--cgp-fs-radar);
+      font-weight: 800;
+      letter-spacing: -0.01em;
+    }
+    .cgp-radar-label .cgp-radar-pct {
+      display: block;
+      font-size: calc(var(--cgp-fs-radar) * 0.9);
+      font-weight: 700;
+      color: var(--cgp-text);
+      opacity: 0.82;
     }
     .cgp-radar-ring {
       fill: none;
@@ -475,18 +603,10 @@ function parentStyles() {
       stroke-width: 1;
     }
     .cgp-radar-tick {
-      font-size: 10px;
+      font-size: 11px;
       font-weight: 600;
       fill: var(--cgp-muted);
-    }
-    .cgp-radar-course {
-      font-size: 12px;
-      font-weight: 750;
-    }
-    .cgp-radar-pct {
-      font-size: 11px;
-      font-weight: 650;
-      fill: var(--cgp-muted);
+      opacity: 0.6;
     }
 
     /* Fallback horizontal bars (<3 classes) */
@@ -503,7 +623,7 @@ function parentStyles() {
       align-items: baseline;
       gap: 8px;
       margin-bottom: 5px;
-      font-size: 0.9rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 700;
     }
     .cgp-fallback-name {
@@ -518,7 +638,7 @@ function parentStyles() {
     }
     .cgp-fallback-track {
       position: relative;
-      height: 16px;
+      height: clamp(16px, 1.4cqw, 26px);
       border-radius: 999px;
       background: var(--cgp-surface-strong);
       overflow: hidden;
@@ -550,26 +670,33 @@ function parentStyles() {
     /* Class grade tiles */
     .cgp-tiles-grid {
       display: grid;
-      grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-      gap: 10px;
+      grid-template-columns: repeat(auto-fill, minmax(min(100%, 250px), 1fr));
+      gap: clamp(10px, 0.8cqw, 16px);
+      flex: 1;
+      align-content: stretch;
+      grid-auto-rows: 1fr;
     }
-    .cgp-tile {
-      background: var(--cgp-bg);
-      border: 1px solid var(--cgp-line);
-      border-left: 5px solid var(--tile-color, #0072B2);
-      border-radius: 12px;
-      padding: 10px 12px;
+    .cgp-panel[data-section="tiles"] {
       display: flex;
       flex-direction: column;
-      gap: 6px;
+    }
+    .cgp-tile {
+      justify-content: center;
+      background: var(--cgp-bg);
+      border: 1px solid var(--cgp-line);
+      border-left: 6px solid var(--tile-color, #0072B2);
+      border-radius: 14px;
+      padding: clamp(10px, 0.9cqw, 18px) clamp(12px, 1cqw, 20px);
+      display: flex;
+      flex-direction: column;
+      gap: clamp(6px, 0.5cqw, 10px);
       min-width: 0;
     }
     .cgp-tile-course {
-      font-size: 0.84rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 750;
-      white-space: nowrap;
-      overflow: hidden;
-      text-overflow: ellipsis;
+      line-height: 1.15;
+      overflow-wrap: anywhere;
     }
     .cgp-tile-main {
       display: flex;
@@ -583,24 +710,24 @@ function parentStyles() {
       gap: 6px;
     }
     .cgp-tile-letter {
-      font-size: 1.45rem;
+      font-size: var(--cgp-fs-letter);
       font-weight: 850;
       line-height: 1;
       letter-spacing: -0.02em;
     }
     .cgp-tile-pct {
-      font-size: 0.92rem;
+      font-size: var(--cgp-fs-score);
       font-weight: 700;
       color: var(--cgp-muted);
     }
     .cgp-tile-nograde {
-      font-size: 0.86rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 650;
       color: var(--cgp-muted);
       padding: 4px 0;
     }
     .cgp-delta {
-      font-size: 0.72rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 800;
       padding: 2px 7px;
       border-radius: 999px;
@@ -609,15 +736,29 @@ function parentStyles() {
     .cgp-delta.is-up { background: var(--cgp-good-bg); color: var(--cgp-good); }
     .cgp-delta.is-down { background: var(--cgp-bad-bg); color: var(--cgp-bad); }
     .cgp-delta.is-flat { background: var(--cgp-surface-strong); color: var(--cgp-muted); }
+    .cgp-delta-wrap {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 2px;
+      min-width: 0;
+    }
+    .cgp-since {
+      font-size: calc(var(--cgp-fs-meta) * 0.82);
+      font-weight: 600;
+      color: var(--cgp-muted);
+      opacity: 0.8;
+      white-space: nowrap;
+    }
     .cgp-spark {
       width: 100%;
-      height: 28px;
+      height: clamp(28px, 2.6cqw, 52px);
       display: block;
     }
     .cgp-spark-empty {
-      font-size: 0.72rem;
+      font-size: var(--cgp-fs-meta);
       color: var(--cgp-muted);
-      height: 28px;
+      height: clamp(28px, 2.6cqw, 52px);
       display: flex;
       align-items: center;
     }
@@ -626,14 +767,14 @@ function parentStyles() {
     .cgp-list {
       display: flex;
       flex-direction: column;
-      gap: 8px;
+      gap: clamp(8px, 0.6cqw, 12px);
     }
     .cgp-graded-row {
       background: var(--cgp-bg);
       border: 1px solid var(--cgp-line);
-      border-left: 5px solid var(--row-color, #0072B2);
-      border-radius: 11px;
-      padding: 10px 12px;
+      border-left: 6px solid var(--row-color, #0072B2);
+      border-radius: 13px;
+      padding: clamp(10px, 0.8cqw, 16px) clamp(12px, 1cqw, 20px);
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -654,13 +795,13 @@ function parentStyles() {
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
-      font-size: 0.75rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 650;
       color: var(--cgp-muted);
-      margin-bottom: 2px;
+      margin-bottom: 3px;
     }
     .cgp-graded-name {
-      font-size: 0.92rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 750;
       line-height: 1.25;
       overflow-wrap: anywhere;
@@ -673,13 +814,13 @@ function parentStyles() {
       white-space: nowrap;
     }
     .cgp-score-pct {
-      font-size: 1rem;
+      font-size: var(--cgp-fs-score);
       font-weight: 850;
       line-height: 1.1;
     }
     .cgp-score-pct.is-low { color: var(--cgp-bad); }
     .cgp-score-frac {
-      font-size: 0.74rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 650;
       color: var(--cgp-muted);
     }
@@ -690,11 +831,11 @@ function parentStyles() {
       border-radius: 999px;
       background: var(--cgp-bad-bg);
       color: var(--cgp-bad);
-      font-size: 0.7rem;
+      font-size: calc(var(--cgp-fs-meta) * 0.92);
       font-weight: 800;
     }
     .cgp-comment-toggle {
-      align-self: flex-start;
+      align-self: center;
       display: inline-flex;
       align-items: center;
       gap: 5px;
@@ -704,7 +845,7 @@ function parentStyles() {
       background: var(--cgp-surface);
       color: var(--cgp-text);
       font-family: inherit;
-      font-size: 0.76rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 700;
       cursor: pointer;
     }
@@ -717,8 +858,8 @@ function parentStyles() {
       border-radius: 8px;
       background: var(--cgp-surface);
       border-left: 3px solid var(--row-color, #0072B2);
-      font-size: 0.82rem;
-      line-height: 1.4;
+      font-size: var(--cgp-fs-meta);
+      line-height: 1.45;
       display: flex;
       flex-direction: column;
       gap: 6px;
@@ -726,7 +867,7 @@ function parentStyles() {
     .cgp-comment-body[hidden] { display: none; }
     .cgp-comment-author {
       font-weight: 800;
-      font-size: 0.75rem;
+      font-size: var(--cgp-fs-meta);
       color: var(--cgp-muted);
     }
 
@@ -734,9 +875,9 @@ function parentStyles() {
     .cgp-item-row {
       background: var(--cgp-bg);
       border: 1px solid var(--cgp-line);
-      border-left: 4px solid var(--row-color, #0072B2);
-      border-radius: 10px;
-      padding: 9px 11px;
+      border-left: 6px solid var(--row-color, #0072B2);
+      border-radius: 13px;
+      padding: clamp(10px, 0.8cqw, 16px) clamp(12px, 1cqw, 20px);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -748,13 +889,13 @@ function parentStyles() {
       flex-wrap: wrap;
       align-items: center;
       gap: 6px;
-      font-size: 0.74rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 650;
       color: var(--cgp-muted);
       margin-bottom: 2px;
     }
     .cgp-item-name {
-      font-size: 0.88rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 750;
       line-height: 1.25;
       overflow-wrap: anywhere;
@@ -767,11 +908,11 @@ function parentStyles() {
       white-space: nowrap;
     }
     .cgp-pts-badge {
-      font-size: 0.86rem;
+      font-size: var(--cgp-fs-score);
       font-weight: 850;
     }
     .cgp-late-badge {
-      font-size: 0.7rem;
+      font-size: calc(var(--cgp-fs-meta) * 0.92);
       font-weight: 800;
       padding: 1px 7px;
       border-radius: 999px;
@@ -779,7 +920,7 @@ function parentStyles() {
       color: var(--cgp-bad);
     }
     .cgp-major-badge {
-      font-size: 0.68rem;
+      font-size: calc(var(--cgp-fs-meta) * 0.9);
       font-weight: 800;
       padding: 1px 6px;
       border-radius: 999px;
@@ -789,14 +930,14 @@ function parentStyles() {
       letter-spacing: 0.03em;
     }
     .cgp-due-pill {
-      font-size: 0.72rem;
+      font-size: var(--cgp-fs-meta);
       font-weight: 700;
       color: var(--cgp-muted);
     }
     .cgp-dot {
       display: inline-block;
-      width: 9px;
-      height: 9px;
+      width: 11px;
+      height: 11px;
       border-radius: 999px;
       flex: none;
     }
@@ -805,7 +946,7 @@ function parentStyles() {
       border-radius: 10px;
       background: var(--cgp-bg);
       border: 1px dashed var(--cgp-line);
-      font-size: 0.84rem;
+      font-size: var(--cgp-fs-name);
       font-weight: 650;
       color: var(--cgp-muted);
       text-align: center;
@@ -825,9 +966,80 @@ function parentStyles() {
       .cgp-bottom-grid { grid-template-columns: minmax(0, 1fr); }
     }
     @container (max-width: 560px) {
-      .cgp-tiles-grid { grid-template-columns: repeat(auto-fill, minmax(155px, 1fr)); }
+      .cgp-tiles-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); }
       .cgp-header { gap: 10px; }
-      .cgp-chip { padding: 7px 11px; font-size: 0.84rem; }
+      .cgp-chip { padding: 7px 12px; }
+      .cgp-radar-stage { width: 52%; }
+      .cgp-panel-head { flex-wrap: wrap; }
+      .cgp-radar-label .cgp-radar-course { font-size: 0.86rem; }
+      .cgp-radar-label .cgp-radar-pct { font-size: 0.78rem; }
+    }
+
+    /* Portrait kiosks: one stacked column so the tall screen is filled. */
+    @media (orientation: portrait) {
+      ha-card {
+        min-height: calc(100dvh - 24px);
+        display: flex;
+        flex-direction: column;
+      }
+      .cgp-top-grid,
+      .cgp-bottom-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+      .cgp-top-grid { flex: 1.15 1 auto; }
+      .cgp-bottom-grid { flex: 1 1 auto; }
+      .cgp-side-stack { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; }
+      .cgp-tiles-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .cgp-radar-stage { width: 50%; }
+    }
+    /* Wide landscape: recent feed | missing | big ones side by side keeps it on one 1080p screen. */
+    @media (orientation: landscape) and (min-width: 1400px) {
+      .cgp-bottom-grid { grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.9fr) minmax(0, 0.9fr); align-items: stretch; }
+      .cgp-side-stack { display: contents; }
+    }
+
+    /* Landscape wall displays: keep the whole card inside a 1080p screen. */
+    @media (orientation: landscape) and (min-width: 921px) {
+      ha-card { padding: 14px 22px 16px; }
+      .cgp-header { padding-bottom: 8px; margin-bottom: 10px; }
+      .cgp-top-grid { margin-bottom: 10px; }
+      .cgp-panel { padding-top: 10px; padding-bottom: 10px; }
+      .cgp-panel-head { margin-bottom: 8px; }
+      .cgp-tile { padding-top: 7px; padding-bottom: 7px; gap: 3px; }
+      .cgp-spark, .cgp-spark-empty { height: 30px; }
+      .cgp-list { gap: 6px; }
+      .cgp-graded-row, .cgp-item-row { padding-top: 6px; padding-bottom: 6px; }
+      .cgp-graded-row { gap: 3px; }
+      .cgp-radar-wrap { min-height: 0; }
+      .cgp-comment-toggle { padding-top: 1px; padding-bottom: 1px; }
+      .cgp-spark, .cgp-spark-empty { height: 24px; }
+      .cgp-tile { padding-top: 5px; padding-bottom: 5px; }
+      .cgp-graded-row, .cgp-item-row { padding-top: 4px; padding-bottom: 4px; }
+      .cgp-tile-letter { font-size: clamp(1.9rem, 1.3rem + 1.15cqw, 2.35rem); }
+    }
+
+    /* Portrait tablets: tighten vertical rhythm so the stacked card fills, but stays within, 1920px. */
+    @media (orientation: portrait) and (min-width: 561px) {
+      ha-card { padding: 12px 18px; }
+      .cgp-header { padding-bottom: 10px; margin-bottom: 12px; }
+      .cgp-top-grid, .cgp-bottom-grid, .cgp-side-stack { gap: 12px; }
+      .cgp-top-grid { margin-bottom: 12px; }
+      .cgp-panel { padding-top: 10px; padding-bottom: 12px; }
+      .cgp-panel-head { margin-bottom: 8px; }
+      .cgp-list { gap: 7px; }
+      .cgp-graded-row, .cgp-item-row { padding-top: 7px; padding-bottom: 7px; }
+      .cgp-graded-row { gap: 4px; }
+      .cgp-tile { padding-top: 8px; padding-bottom: 8px; gap: 4px; }
+      .cgp-spark, .cgp-spark-empty { height: 30px; }
+      .cgp-comment-toggle { padding-top: 2px; padding-bottom: 2px; }
+      .cgp-radar-wrap { min-height: 0; }
+    }
+
+    @media (orientation: portrait) and (max-width: 560px) {
+      ha-card { min-height: 0; }
+      .cgp-radar-stage { width: 62%; }
+      .cgp-radar-wrap { padding: 26px 0 10px; }
+      .cgp-tiles-grid { grid-template-columns: repeat(auto-fill, minmax(min(100%, 150px), 1fr)); }
     }
   `;
 }
@@ -1026,16 +1238,20 @@ class CanvasGradesParentCard extends HTMLElement {
       ? `<section class="cgp-panel" data-section="tiles">
           <div class="cgp-panel-head">
             <h3 class="cgp-panel-title">Class Grades &amp; Trends</h3>
-            <span class="cgp-panel-sub">7-day change &amp; history</span>
+            <span class="cgp-panel-sub">3-week change &amp; history</span>
           </div>
           <div class="cgp-tiles-grid">${sCourses
             .map((c) => {
               let deltaHtml = "";
-              if (c.has_grade && c.trend_7d != null) {
-                const d = Number(c.trend_7d);
-                if (d >= 0.1) deltaHtml = `<span class="cgp-delta is-up">▲ +${d.toFixed(1)}%</span>`;
-                else if (d <= -0.1) deltaHtml = `<span class="cgp-delta is-down">▼ ${d.toFixed(1)}%</span>`;
-                else deltaHtml = '<span class="cgp-delta is-flat">Steady</span>';
+              const trendVal = c.trend_21d != null ? c.trend_21d : c.trend_21d === undefined ? c.trend_7d : null;
+              if (c.has_grade && trendVal != null) {
+                const d = Number(trendVal);
+                const since = c.trend_21d_since
+                  ? `<span class="cgp-since">since ${esc(formatSinceDate(c.trend_21d_since))}</span>`
+                  : '<span class="cgp-since">3-wk</span>';
+                if (d >= 0.1) deltaHtml = `<span class="cgp-delta is-up" title="3-week change">▲ +${d.toFixed(1)}%</span>${since}`;
+                else if (d <= -0.1) deltaHtml = `<span class="cgp-delta is-down" title="3-week change">▼ ${d.toFixed(1)}%</span>${since}`;
+                else deltaHtml = `<span class="cgp-delta is-flat" title="3-week change">Steady</span>${since}`;
               }
               const gradeBody = c.current_score != null
                 ? `<div class="cgp-tile-main">
@@ -1043,7 +1259,7 @@ class CanvasGradesParentCard extends HTMLElement {
                       <span class="cgp-tile-letter">${esc(c.current_grade || fmtScore(c.current_score) + "%")}</span>
                       ${c.current_grade ? `<span class="cgp-tile-pct">${fmtScore(c.current_score)}%</span>` : ""}
                     </div>
-                    ${deltaHtml}
+                    <div class="cgp-delta-wrap">${deltaHtml}</div>
                   </div>
                   ${renderSparkline(c.history, c._color)}`
                 : '<div class="cgp-tile-nograde">No grade yet</div>';
@@ -1072,12 +1288,14 @@ class CanvasGradesParentCard extends HTMLElement {
                   const comments = Array.isArray(item.comments) ? item.comments : [];
                   const cKey = `${activeId}:${item.assignment_id}`;
                   const isOpen = this._expandedComments.has(cKey);
-                  const commentHtml = comments.length
+                  const commentToggle = comments.length
                     ? `<button type="button" class="cgp-comment-toggle" data-comment-toggle="${esc(cKey)}" aria-expanded="${isOpen}">
                         <span>${comments.length === 1 ? "Teacher note" : `${comments.length} teacher notes`}</span>
                         <span class="cgp-arrow">${isOpen ? "▴" : "▾"}</span>
-                      </button>
-                      <div class="cgp-comment-body" data-comment-body="${esc(cKey)}" ${isOpen ? "" : "hidden"}>
+                      </button>`
+                    : "";
+                  const commentHtml = comments.length
+                    ? `<div class="cgp-comment-body" data-comment-body="${esc(cKey)}" ${isOpen ? "" : "hidden"}>
                         ${comments
                           .map(
                             (cm) => `<div><div class="cgp-comment-author">${esc(cm.author || "Teacher")}</div><div>${esc(cm.comment)}</div></div>`
@@ -1095,6 +1313,7 @@ class CanvasGradesParentCard extends HTMLElement {
                             <span>·</span>
                             <span>${esc(relativeTime(item.graded_at, now))}</span>
                             ${low ? '<span class="cgp-low-badge">Low score</span>' : ""}
+                            ${commentToggle}
                           </div>
                           <div class="cgp-graded-name">${esc(item.assignment_name)}</div>
                         </div>

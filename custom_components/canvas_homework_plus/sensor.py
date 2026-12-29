@@ -193,6 +193,8 @@ class CourseGradeSensor(CoordinatorEntity, SensorEntity):
             "student_id": self._student_id,
             "student_name": rec.get("student_name"),
             "trend_7d": rec.get("trend_7d"),
+            "trend_21d": rec.get("trend_21d"),
+            "trend_21d_since": rec.get("trend_21d_since"),
             "trend_30d": rec.get("trend_30d"),
             "color": rec.get("color"),
         }

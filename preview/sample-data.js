@@ -134,6 +134,31 @@ function buildGradeHistory(endScore, drift, seed, days = 60) {
   return pts;
 }
 
+// 21-day rolling change from the sample history; one course per student has a short
+// history so the "since <date>" hint is exercised in previews.
+function trend21(history, sid, courseId) {
+  if (!history.length) return { trend_21d: null, trend_21d_since: null };
+  let pts = history;
+  const shortCourse = { "101": 205, "102": 304, "103": 406 }[String(sid)];
+  if (Number(courseId) === shortCourse) pts = history.slice(-9);
+  if (pts.length < 2) return { trend_21d: null, trend_21d_since: null };
+  const last = pts[pts.length - 1];
+  const lastDate = new Date(last.date + "T00:00:00");
+  const target = lastDate.getTime() - 21 * 86400000;
+  let baseline = null;
+  for (const pt of pts.slice(0, -1)) {
+    if (new Date(pt.date + "T00:00:00").getTime() <= target) baseline = pt;
+  }
+  let since = null;
+  if (!baseline) {
+    baseline = pts[0];
+    since = baseline.date;
+  }
+  const out = { trend_21d: Math.round((last.score - baseline.score) * 10) / 10, trend_21d_since: since };
+  if (since) out.history = pts;
+  return out;
+}
+
 function letterFor(score) {
   if (score == null) return null;
   if (score >= 93) return "A";
@@ -199,6 +224,7 @@ function buildParentGradesData(students, courses, maxCoursesPerStudent) {
         trend_7d: score == null ? null : seed.trend7,
         trend_30d: score == null ? null : Math.round(seed.drift * 10) / 10,
         history,
+        ...trend21(history, sid, course.id),
       });
     });
   });

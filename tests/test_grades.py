@@ -131,6 +131,25 @@ def test_history_snapshot_retention_and_trends() -> None:
     assert records[0]["trend_30d"] == 7.5  # 91.5 - 84.0
     assert records[1]["trend_7d"] is None
     assert records[1]["history"] == []
+    # 21-day window: baseline is the 30-day-old snapshot (most recent on/before day -21).
+    assert records[0]["trend_21d"] == 7.5  # 91.5 - 84.0
+    assert records[0]["trend_21d_since"] is None
+    assert records[1]["trend_21d"] is None
+
+
+def test_trend_21d_partial_history_uses_oldest_snapshot() -> None:
+    today = date(2026, 12, 29)
+    first = today - timedelta(days=8)
+    history_data = {"snapshots": {"101:201": [{"date": first.isoformat(), "score": 80.0}]}}
+    records = [{"student_id": "101", "course_id": "201", "current_score": 86.0}]
+    grades.record_daily_snapshot(history_data, records, today=today, retention_days=120)
+    assert records[0]["trend_21d"] == 6.0
+    assert records[0]["trend_21d_since"] == first.isoformat()
+    # A single snapshot (today only) has no trend yet.
+    fresh = [{"student_id": "101", "course_id": "303", "current_score": 90.0}]
+    grades.record_daily_snapshot({"snapshots": {}}, fresh, today=today, retention_days=120)
+    assert fresh[0]["trend_21d"] is None
+    assert fresh[0]["trend_21d_since"] is None
 
 
 def test_recently_graded_missing_and_upcoming_big() -> None:
@@ -365,6 +384,8 @@ def test_grade_sensors_unique_ids_and_attributes() -> None:
     assert course_sensor.native_value == 91.4
     assert course_sensor.extra_state_attributes["letter_grade"] == "A-"
     assert course_sensor.extra_state_attributes["trend_7d"] == 1.2
+    assert "trend_21d" in course_sensor.extra_state_attributes
+    assert "trend_30d" in course_sensor.extra_state_attributes
 
     summary_sensor = sensor.StudentGradeSummarySensor(Coordinator(), Entry(), "101", "Maya")
     assert summary_sensor._attr_unique_id == "entry1_grade_summary_101"
