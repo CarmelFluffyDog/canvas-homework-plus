@@ -4,14 +4,16 @@ from __future__ import annotations
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EVENT_HOMEASSISTANT_STARTED
-from homeassistant.core import CoreState, HomeAssistant
+from homeassistant.core import CoreState, HomeAssistant, ServiceCall, ServiceResponse, SupportsResponse
 
-from .const import DOMAIN, PLATFORMS
+from .const import DOMAIN, EVENT_WEEKLY_SUMMARY, PLATFORMS, SERVICE_WEEKLY_SUMMARY
 from .coordinator import HomeworkCoordinator
 from .frontend_setup import async_register_cards
+from .grades import build_weekly_summary
 
 _STORE = DOMAIN
 _CARDS_FLAG = "cards_registered"
+_SERVICE_FLAG = "services_registered"
 
 
 def _bucket(hass: HomeAssistant) -> dict:
@@ -35,15 +37,61 @@ async def _ensure_cards(hass: HomeAssistant) -> None:
     hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STARTED, _register)
 
 
+def _ensure_services(hass: HomeAssistant) -> None:
+    bucket = _bucket(hass)
+    if bucket.get(_SERVICE_FLAG):
+        return
+
+    async def _handle_weekly_summary(call: ServiceCall) -> ServiceResponse:
+        coordinators = [
+            value for value in _bucket(hass).values() if isinstance(value, HomeworkCoordinator)
+        ]
+        combined_students = []
+        combined_grades = []
+        combined_missing = []
+        combined_upcoming = []
+        combined_summaries = []
+        for coord in coordinators:
+            data = coord.data or {}
+            combined_students.extend(data.get("students") or [])
+            combined_grades.extend(data.get("course_grades") or [])
+            combined_missing.extend(data.get("missing_work") or [])
+            combined_upcoming.extend(data.get("upcoming_big") or [])
+            combined_summaries.extend(data.get("student_summaries") or [])
+
+        result = build_weekly_summary(
+            {
+                "students": combined_students,
+                "course_grades": combined_grades,
+                "missing_work": combined_missing,
+                "upcoming_big": combined_upcoming,
+                "student_summaries": combined_summaries,
+            }
+        )
+        if call.data.get("fire_event", True):
+            hass.bus.async_fire(EVENT_WEEKLY_SUMMARY, result)
+        return result
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_WEEKLY_SUMMARY,
+        _handle_weekly_summary,
+        supports_response=SupportsResponse.OPTIONAL,
+    )
+    bucket[_SERVICE_FLAG] = True
+
+
 async def async_setup(hass: HomeAssistant, config: dict) -> bool:
-    """Register the dashboard cards when the integration loads."""
+    """Register the dashboard cards and services when the integration loads."""
     await _ensure_cards(hass)
+    _ensure_services(hass)
     return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Start one parent account and its homework sensors."""
+    """Start one parent account and its homework & grade sensors."""
     await _ensure_cards(hass)
+    _ensure_services(hass)
     coordinator = HomeworkCoordinator(hass, entry)
     _bucket(hass)[entry.entry_id] = coordinator
     await coordinator.async_config_entry_first_refresh()

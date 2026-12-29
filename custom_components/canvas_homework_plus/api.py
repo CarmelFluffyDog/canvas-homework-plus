@@ -3,9 +3,10 @@
 Endpoints used, from the public Canvas REST API:
 GET /api/v1/users/self
 GET /api/v1/users/self/observees
-GET /api/v1/users/:user_id/courses
+GET /api/v1/users/:user_id/courses?include[]=total_scores
+GET /api/v1/users/:user_id/enrollments?type[]=StudentEnrollment&state[]=active
 GET /api/v1/courses/:course_id/assignments
-GET /api/v1/courses/:course_id/students/submissions
+GET /api/v1/courses/:course_id/students/submissions?include[]=submission_comments
 """
 
 from __future__ import annotations
@@ -108,18 +109,13 @@ class CanvasApi:
         return [row for row in rows if isinstance(row, dict) and row.get("id") not in (None, "")]
 
     async def courses_for(self, user_id: str | int) -> list[dict[str, Any]]:
+        params = {"enrollment_state": "active", "include[]": "total_scores", "per_page": "50"}
         try:
-            rows = await self._pages(
-                f"/api/v1/users/{user_id}/courses",
-                {"enrollment_state": "active", "per_page": "50"},
-            )
+            rows = await self._pages(f"/api/v1/users/{user_id}/courses", params)
         except CanvasRequestError as err:
             if err.code != ERR_FORBIDDEN:
                 raise
-            rows = await self._pages(
-                "/api/v1/courses",
-                {"enrollment_state": "active", "per_page": "50"},
-            )
+            rows = await self._pages("/api/v1/courses", params)
         courses = []
         for row in rows:
             if not isinstance(row, dict) or row.get("id") in (None, ""):
@@ -128,6 +124,24 @@ class CanvasApi:
             course["student_id"] = str(user_id)
             courses.append(course)
         return courses
+
+    async def enrollments_for(self, user_id: str | int) -> list[dict[str, Any]]:
+        """Fetch active student enrollments with current grades; empty list if forbidden."""
+        try:
+            rows = await self._pages(
+                f"/api/v1/users/{user_id}/enrollments",
+                {
+                    "type[]": "StudentEnrollment",
+                    "state[]": "active",
+                    "per_page": "50",
+                },
+            )
+        except CanvasRequestError as err:
+            if err.code == ERR_FORBIDDEN:
+                _LOGGER.debug("Enrollments endpoint not accessible for user %s; using course scores", user_id)
+                return []
+            raise
+        return [row for row in rows if isinstance(row, dict)]
 
     async def assignments_for(self, course_id: str | int) -> list[dict[str, Any]]:
         rows = await self._pages(
@@ -139,7 +153,11 @@ class CanvasApi:
     async def submissions_for(self, course_id: str | int, student_id: str | int) -> list[dict[str, Any]]:
         rows = await self._pages(
             f"/api/v1/courses/{course_id}/students/submissions",
-            {"student_ids[]": str(student_id), "per_page": "50"},
+            {
+                "student_ids[]": str(student_id),
+                "include[]": "submission_comments",
+                "per_page": "50",
+            },
         )
         return [row for row in rows if isinstance(row, dict)]
 

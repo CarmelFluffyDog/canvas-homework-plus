@@ -1,4 +1,4 @@
-"""Serve the homework cards and register the Lovelace module once."""
+"""Serve the homework & parent grades cards and register the Lovelace module once."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
 
-from .const import CARD_SCRIPT, CARD_SCRIPT_URL, CARD_STATIC_PATH
+from .const import CARD_SCRIPT, CARD_SCRIPT_URL, CARD_STATIC_PATH, CARD_VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -32,11 +32,11 @@ async def async_register_cards(hass: HomeAssistant) -> None:
 
     resources = _resources(hass)
     registered = False
+    wanted = f"{CARD_SCRIPT_URL}?v={CARD_VERSION}"
     if resources and getattr(resources, "async_items", None):
         if not getattr(resources, "loaded", True):
             await resources.async_load()
             resources.loaded = True
-        wanted = f"{CARD_SCRIPT_URL}?v=1.0.7"
         keep_id = None
         stale: list[str] = []
         for item in list(resources.async_items()):
@@ -68,5 +68,5 @@ async def async_register_cards(hass: HomeAssistant) -> None:
         registered = keep_id is not None
 
     if not registered:
-        add_extra_js_url(hass, f"{CARD_SCRIPT_URL}?v=1.0.7")
+        add_extra_js_url(hass, wanted)
         _LOGGER.debug("Loaded Canvas Homework Plus cards through extra JavaScript")

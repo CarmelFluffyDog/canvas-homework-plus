@@ -1,15 +1,16 @@
-"""Refresh Canvas homework on a timer and keep the latest snapshot."""
+"""Refresh Canvas homework and grades on a timer and keep the latest snapshot."""
 
 from __future__ import annotations
 
 import logging
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
 from .api import ERR_BAD_TOKEN, CanvasApi, CanvasRequestError
@@ -20,21 +21,28 @@ from .const import (
     CONF_REFRESH_MINUTES,
     CONF_TRACK_SELF,
     DEFAULT_DAYS_AHEAD,
-    MAX_DAYS_AHEAD,
     DEFAULT_REFRESH_MINUTES,
     DOMAIN,
+    MAX_DAYS_AHEAD,
 )
 from .filters import (
-    bounded_int,
     apply_submission_state,
-    filter_homework,
+    bounded_int,
     index_submissions,
     merge_shared_courses,
-    submission_for,
     overdue_mode,
     saved_students,
+    submission_for,
     visible_courses,
     with_display_names,
+)
+from .grades import (
+    build_missing_work,
+    build_recently_graded,
+    build_student_summaries,
+    build_upcoming_big,
+    extract_course_grades,
+    record_daily_snapshot,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -52,6 +60,8 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry.data[CONF_ACCESS_TOKEN],
             session=async_get_clientsession(hass),
         )
+        self._history_store = Store(hass, 1, f"{DOMAIN}.grade_history")
+        self._history_data: dict[str, Any] | None = None
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:
@@ -61,17 +71,30 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 raise ConfigEntryAuthFailed("Canvas rejected the saved access token") from err
             raise UpdateFailed(err.code) from err
 
+    async def _load_history(self) -> dict[str, Any]:
+        if self._history_data is not None:
+            return self._history_data
+        try:
+            saved = await self._history_store.async_load()
+            self._history_data = saved if isinstance(saved, dict) else {"snapshots": {}}
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.debug("Could not restore grade history: %s", err)
+            self._history_data = {"snapshots": {}}
+        return self._history_data
+
     async def _load_snapshot(self) -> dict[str, Any]:
         saved = saved_students(self.entry.data)
         students = await self._students(saved)
         courses: list[dict[str, Any]] = []
         assignments: list[dict[str, Any]] = []
         submissions: list[dict[str, Any]] = []
+        enrollments_by_student: dict[str, list[dict[str, Any]]] = {}
         tracked = {str(student["id"]) for student in students}
         assignments_by_course: dict[str, list[dict[str, Any]]] = {}
 
         for student in students:
             student_id = str(student["id"])
+            enrollments_by_student[student_id] = await self.api.enrollments_for(student_id)
             seen_for_student: set[str] = set()
             for course in await self.api.courses_for(student_id):
                 course_id = course["id"]
@@ -89,6 +112,10 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     item["course_id"] = item.get("course_id") or course_id
                     item["student_id"] = student_id
                     item["course_name"] = item.get("course_name") or course.get("name")
+                    if not item.get("html_url"):
+                        item["html_url"] = (
+                            f"{self.api.school_url}/courses/{item.get('course_id')}/assignments/{item.get('id')}"
+                        )
                     assignments.append(item)
                 for submission in await self.api.submissions_for(course_id, student_id):
                     item = dict(submission)
@@ -124,11 +151,40 @@ class HomeworkCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     f"{self.api.school_url}/courses/{assignment.get('course_id')}/assignments/{assignment.get('id')}"
                 )
 
+        named_students = with_display_names(students, saved)
+        now = datetime.now(timezone.utc)
+        course_grades = extract_course_grades(
+            named_students,
+            colored_courses,
+            shown_courses,
+            enrollments_by_student,
+        )
+        history_data = await self._load_history()
+        self._history_data = record_daily_snapshot(history_data, course_grades, today=now.date())
+        try:
+            await self._history_store.async_save(self._history_data)
+        except Exception as err:  # pylint: disable=broad-except
+            _LOGGER.debug("Could not persist grade history: %s", err)
+
+        recently_graded = build_recently_graded(
+            assignments, shown_submissions, shown_courses, course_grades
+        )
+        missing_work = build_missing_work(assignments, shown_submissions, shown_courses, now=now)
+        upcoming_big = build_upcoming_big(assignments, shown_submissions, shown_courses, now=now)
+        student_summaries = build_student_summaries(
+            named_students, course_grades, recently_graded, missing_work, upcoming_big, now=now
+        )
+
         return {
-            "students": with_display_names(students, saved),
+            "students": named_students,
             "courses": shown_courses,
             "assignments": shown_assignments,
             "submissions": shown_submissions,
+            "course_grades": course_grades,
+            "recently_graded": recently_graded,
+            "missing_work": missing_work,
+            "upcoming_big": upcoming_big,
+            "student_summaries": student_summaries,
             "school_url": self.api.school_url,
             "overdue_mode": overdue_mode(options),
             "days_ahead": bounded_int(options, CONF_DAYS_AHEAD, DEFAULT_DAYS_AHEAD, 1, MAX_DAYS_AHEAD),

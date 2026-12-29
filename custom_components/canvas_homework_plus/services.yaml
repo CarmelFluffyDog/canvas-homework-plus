@@ -1,0 +1,13 @@
+weekly_summary:
+  name: Weekly parent summary
+  description: >-
+    Build a plain-text weekly grade summary for every tracked student (grade
+    changes this week, missing work, and major assignments due next week).
+    Returns response data and optionally fires canvas_homework_plus_weekly_summary.
+  fields:
+    fire_event:
+      name: Fire event
+      description: Also fire the canvas_homework_plus_weekly_summary event on the bus.
+      default: true
+      selector:
+        boolean:
