@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.5";
+const CARD_VERSION = "1.1.6";
 
 /** True when Home Assistant renders this card as a preview in the card picker or editor. */
 function isPickerPreview(el) {
@@ -684,29 +684,52 @@ function renderChart(student, layout, options = {}) {
   const px = options.px && options.px.w > 60 && options.px.h > 32 ? options.px : null;
   const width = px ? Math.round(px.w) : layout === "portrait" ? (compact ? 360 : spacious ? 960 : 720) : spacious ? 720 : 420;
   const height = px ? Math.round(px.h) : layout === "portrait" ? (compact ? 176 : spacious ? 300 : 220) : spacious ? 230 : 200;
-  const axisFont = px ? Math.round(Math.max(15, Math.min(px.font || 22, width / 11.5))) : 0;
-  const subFont = px ? Math.round(axisFont * 0.84) : 0;
   const slot = (width - 16) / Math.max(1, student.days.length);
+  const singleWeekday = Boolean(px) && slot < 34;
+  const showDateRow = !(Boolean(px) && slot < 26);
+  const axisFont = px ? Math.round(Math.max(singleWeekday ? 10 : 15, Math.min(px.font || 22, width / 11.5))) : 0;
+  const subFont = px ? (showDateRow ? Math.round(Math.max(10, Math.min(axisFont * 0.84, slot * 0.55))) : 0) : 0;
   const compactDay = px ? slot < 96 : compact;
-  const shortWeekday = Boolean(px) && layout === "portrait" && slot < 62;
-  const axisFontFit = px ? Math.round(Math.max(14, Math.min(axisFont, slot / (shortWeekday ? 1.5 : layout === "portrait" ? 2.3 : 2.6)))) : 0;
-  const totalFont = px ? Math.round(axisFont * 1.12) : 0;
+  const shortWeekday = Boolean(px) && !singleWeekday && layout === "portrait" && slot < 62;
+  const axisFontFit = px
+    ? singleWeekday
+      ? Math.round(Math.max(10, Math.min(axisFont, slot * 0.62)))
+      : Math.round(Math.max(14, Math.min(axisFont, slot / (shortWeekday ? 1.5 : layout === "portrait" ? 2.3 : 2.6))))
+    : 0;
+  const activeDays = student.days.filter((day) => day.segments.length);
+  const maxTotalChars = activeDays.reduce((max, day) => Math.max(max, formatDayTotal(day.pointsTotal).length), 0);
+  let totalFont = px ? Math.round(axisFont * 1.12) : 0;
+  let hideTotals = false;
+  if (px && slot < 34 && maxTotalChars > 0) {
+    const fitTotalFont = Math.floor((slot - 2) / (maxTotalChars * 0.64));
+    if (fitTotalFont < 9) {
+      hideTotals = true;
+      totalFont = 0;
+    } else {
+      totalFont = Math.min(totalFont, fitTotalFont);
+    }
+  }
   const padX = { right: 8, left: 8 };
   const innerW = width - padX.left - padX.right;
-  const gap = compact ? 6 : 8;
-  const barW = (innerW - gap * (student.days.length - 1)) / student.days.length;
+  const gap = px && slot < 24 ? 4 : compact ? 6 : 8;
+  const barW = Math.max(4, (innerW - gap * (student.days.length - 1)) / student.days.length);
   const maxTotal = student.maxTotal || MIN_SEGMENT;
   const totalFontPx = px ? totalFont : layout === 'portrait' ? 17 : 15;
-  const totalModes = student.days
-    .filter((day) => day.segments.length)
-    .map((day) => dayTotalMode(barW + gap, totalFontPx, formatDayTotal(day.pointsTotal)));
+  const totalModes = hideTotals
+    ? []
+    : activeDays.map((day) => dayTotalMode(barW + gap, totalFontPx, formatDayTotal(day.pointsTotal)));
   const totalMode = totalModes.includes('none') ? 'none' : totalModes.includes('stacked') ? 'stacked' : 'inline';
   const totalTop = totalFontPx + 2;
-  const extraTop = totalMode === 'stacked' ? (px ? Math.round(totalFont * 0.6) : 10) : 0;
+  const extraTop = !hideTotals && totalMode === 'stacked' ? (px ? Math.round(totalFont * 0.6) : 10) : 0;
   const pad = px
-    ? { top: totalFont + 12 + extraTop, right: 8, bottom: axisFont + subFont + 20, left: 8 }
+    ? {
+        top: hideTotals ? 8 : totalFont + 12 + extraTop,
+        right: 8,
+        bottom: showDateRow ? axisFont + subFont + 20 : axisFontFit + 12,
+        left: 8,
+      }
     : { top: 26 + extraTop, right: 8, bottom: 40, left: 8 };
-  const innerH = height - pad.top - pad.bottom;
+  const innerH = Math.max(24, height - pad.top - pad.bottom);
 
   const bars = student.days
     .map((day, index) => {
@@ -729,10 +752,11 @@ function renderChart(student, layout, options = {}) {
         })
         .join("");
       const baseline = `<rect x="${x.toFixed(2)}" y="${(pad.top + innerH - 2).toFixed(2)}" width="${barW.toFixed(2)}" height="2" rx="1" class="chw-bar-base"></rect>`;
-      const totalLabel = day.segments.length
+      const totalLabel = !hideTotals && day.segments.length
         ? renderDayTotal(day, x + barW / 2, Math.max(totalTop, y - 4 - (totalMode === "stacked" ? totalFontPx * 0.6 : 0)), totalMode, y, totalFontPx)
         : "";
-      const labelY = px ? height - subFont - 12 : height - 18;
+      const dayText = singleWeekday ? day.label.slice(0, 1) : shortWeekday ? day.label.slice(0, 2) : day.label;
+      const labelY = px ? (showDateRow ? height - subFont - 12 : height - 6) : height - 18;
       const dateY = height - 6;
       return `
         <g>
@@ -740,8 +764,8 @@ function renderChart(student, layout, options = {}) {
           ${segments}
           ${dividers.join("")}
           ${totalLabel}
-          <text x="${(x + barW / 2).toFixed(2)}" y="${labelY}" text-anchor="middle" class="chw-axis${day.isToday ? " is-today" : ""}${day.isPast ? " is-past" : ""}">${escapeHtml(shortWeekday ? day.label.slice(0, 2) : day.label)}</text>
-          <text x="${(x + barW / 2).toFixed(2)}" y="${dateY}" text-anchor="middle" class="chw-axis-sub${compact ? " is-compact" : ""}${day.isToday ? " is-today" : ""}${day.isPast ? " is-past" : ""}">${escapeHtml(compactDay ? String(day.date.getDate()) : day.shortDate)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${labelY}" text-anchor="middle" class="chw-axis${day.isToday ? " is-today" : ""}${day.isPast ? " is-past" : ""}">${escapeHtml(dayText)}</text>
+          ${showDateRow ? `<text x="${(x + barW / 2).toFixed(2)}" y="${dateY}" text-anchor="middle" class="chw-axis-sub${compact ? " is-compact" : ""}${day.isToday ? " is-today" : ""}${day.isPast ? " is-past" : ""}">${escapeHtml(compactDay ? String(day.date.getDate()) : day.shortDate)}</text>` : ""}
         </g>`;
     })
     .join("");
@@ -1048,7 +1072,7 @@ function cardStyles(layout) {
       -webkit-font-smoothing: antialiased;
       text-rendering: optimizeLegibility;
     }
-    :host { height: var(--chw-host-height, auto); }
+    :host { min-height: var(--chw-host-height, auto); height: auto; box-sizing: border-box; }
     /* Card picker / editor preview: cap the tall kiosk layouts and fade out at the bottom. */
     :host([data-picker-preview]) {
       display: block;
@@ -1072,7 +1096,8 @@ function cardStyles(layout) {
       pointer-events: none;
       background: linear-gradient(to bottom, transparent, var(--chw-bg, #ffffff));
     }
-    ha-card { display: block; height: var(--chw-host-height, auto); }
+    ha-card { display: block; min-height: var(--chw-host-height, auto); height: auto; box-sizing: border-box; }
+    ha-card:has(.fit-viewport) { display: flex; flex-direction: column; }
     ha-card, .chw-shell {
       background: var(--chw-bg);
       color: var(--chw-text);
@@ -1210,7 +1235,8 @@ function cardStyles(layout) {
     .chw-list-scroll { min-width: 0; }
     .layout-portrait.fit-viewport,
     .layout-landscape.fit-viewport {
-      height: 100%;
+      flex: 1 1 auto;
+      min-height: 0;
       display: flex;
       flex-direction: column;
       overflow: hidden;
@@ -1220,8 +1246,8 @@ function cardStyles(layout) {
     .fit-viewport .chw-student-tabs,
     .fit-viewport .chw-title { flex: 0 0 auto; }
     .fit-viewport .chw-list-scroll {
-      flex: 1 1 auto;
-      min-height: 0;
+      flex: 1 1 0px;
+      min-height: 120px;
       overflow: auto;
       margin-top: 12px;
       padding-right: 2px;
@@ -1679,6 +1705,10 @@ function cardStyles(layout) {
     svg.chw-chart.is-sized .chw-axis-sub.is-compact { font-size: var(--chw-sub-font, 17px); }
     svg.chw-chart.is-sized .chw-bar-total { font-size: var(--chw-total-font, 22px); }
     svg.chw-chart.is-sized text.chw-bar-pts.is-stacked { font-size: calc(var(--chw-total-font, 22px) * 0.55); }
+    .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week) {
+      flex: 1 0 auto;
+      min-height: auto;
+    }
     .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week),
     .layout-portrait.fit-viewport .chw-list-scroll:has(.chw-empty-week) .chw-lists {
       display: flex;
@@ -1698,6 +1728,7 @@ function cardStyles(layout) {
     /* ---- Empty week ---- */
     .chw-empty-week {
       width: 100%;
+      box-sizing: border-box;
       display: flex;
       flex-direction: column;
       align-items: center;
@@ -1910,7 +1941,9 @@ class CanvasHomeworkCard extends HTMLElement {
     this._onResize = () => {
       if (this._overlayStudentId) this._refreshOverlayChart();
       this._scheduleViewportFit();
-      this._fitCharts();
+      if (this._lastFitViewport === undefined || this._fitViewport() === this._lastFitViewport) {
+        this._fitCharts();
+      }
     };
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     this.shadowRoot.addEventListener("keydown", (event) => this._onKeydown(event));
@@ -2200,7 +2233,15 @@ class CanvasHomeworkCard extends HTMLElement {
       const ratio = count >= 3 ? 1.05 : count === 2 ? 0.72 : 0.42;
       h = w * ratio;
       const charts = shell.querySelector(".chw-charts");
-      if (charts) {
+      if (this._isNarrowViewport() && !fit) {
+        // On phone-width screens the card scrolls naturally; don't squash charts
+        // under the kiosk 40% cap (which can leave negative plot height once card
+        // header + wrapped legend are subtracted). Keep a readable 145-185px chart.
+        const minH = count >= 3 ? 148 : 164;
+        const maxH = count >= 3 ? 180 : 200;
+        h = Math.max(minH, Math.min(maxH, h));
+        font = Math.max(12, Math.min(font, Math.round(w / 11)));
+      } else if (charts) {
         const cards = [...charts.children];
         const cardRects = cards.map((card) => card.getBoundingClientRect());
         const stacked =
@@ -2256,9 +2297,21 @@ class CanvasHomeworkCard extends HTMLElement {
     this._render();
   }
 
+  _isNarrowViewport() {
+    const vw = window.innerWidth || document.documentElement.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!(vw > 0)) return false;
+    if (vw < 600) return true;
+    // Short landscape screens (such as a phone held sideways) also lack the
+    // vertical room to pin the card to one screen.
+    if (vh > 0 && vh < 600 && vw > vh && vw < 1000) return true;
+    return false;
+  }
+
   _fitViewport() {
-    if (this._config?.fit_viewport === true) return true;
     if (this._config?.fit_viewport === false) return false;
+    if (this._isNarrowViewport() && !this._hasViewportHeightOverride()) return false;
+    if (this._config?.fit_viewport === true) return true;
     return this._layout === "portrait";
   }
 
@@ -2356,14 +2409,22 @@ class CanvasHomeworkCard extends HTMLElement {
     this._viewportFitTimer = window.setTimeout(() => {
       this._viewportFitTimer = null;
       if (!this.isConnected) return;
+      const nextFit = this._fitViewport();
+      if (this._lastFitViewport !== undefined && nextFit !== this._lastFitViewport) {
+        this._chartPx = null;
+        this._signature = "";
+        this._render();
+        return;
+      }
       if (this._applyViewportHeight()) this._fitCharts();
     }, 120);
   }
 
   /**
-   * Set the host height for fill-the-screen mode. Writes styles only (never
-   * re-renders) and only when the value changed, so it cannot loop.
-   * Returns true when the height changed.
+   * Set the host min-height for fill-the-screen mode. Uses min-height rather
+   * than a hard height/max-height so content can never clip or spill past the
+   * card's outer box. Writes styles only (never re-renders) and only when the
+   * value changed, so it cannot loop. Returns true when the height changed.
    */
   _applyViewportHeight() {
     if (!this._config || !this.shadowRoot) return false;
@@ -2378,14 +2439,16 @@ class CanvasHomeworkCard extends HTMLElement {
     }
     const current = this.style.getPropertyValue("--chw-host-height");
     if (height) {
-      if (current === height && this.style.height === height && this.style.maxHeight === height) return false;
+      if (current === height && this.style.minHeight === height && !this.style.height && !this.style.maxHeight) return false;
       this.style.setProperty("--chw-host-height", height);
-      this.style.height = height;
-      this.style.maxHeight = height;
+      this.style.minHeight = height;
+      this.style.height = "";
+      this.style.maxHeight = "";
       return current !== height;
     }
-    if (!current && !this.style.height && !this.style.maxHeight) return false;
+    if (!current && !this.style.minHeight && !this.style.height && !this.style.maxHeight) return false;
     this.style.removeProperty("--chw-host-height");
+    this.style.minHeight = "";
     this.style.height = "";
     this.style.maxHeight = "";
     return !!current;
@@ -2723,6 +2786,7 @@ class CanvasHomeworkCard extends HTMLElement {
     const previousScroll = this.shadowRoot.querySelector(".chw-list-scroll")?.scrollTop || 0;
     const pageScroll = this._captureScroll();
     this._signature = signature;
+    this._lastFitViewport = fitViewport;
 
     this._applyViewportHeight();
 
@@ -3024,6 +3088,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.5";
+import "./canvas-grades-parent-card.js?v=1.1.6";
 
 export { CARD_VERSION };

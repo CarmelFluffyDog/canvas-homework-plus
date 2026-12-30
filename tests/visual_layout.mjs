@@ -426,6 +426,7 @@ async function main() {
       console.log("checked group_by=day next week: " + next.map((l) => l.sections.map((s) => s.title).join(", ")).join(" ; "));
       // Expand in place in day mode keeps scroll.
       await open(cdp, `${base}&card=landscape&students=2&group_by=day`, 1280, 700);
+      await sleep(300);
       const target = await evaluate(cdp, `(() => {
         const card = document.querySelector("canvas-homework-landscape");
         const rows = [...card.shadowRoot.querySelectorAll(".chw-day-group .chw-row-btn")];
@@ -795,6 +796,207 @@ async function main() {
             console.log(`checked stack ${card} ${mode} ${width}x${height}: card bottom ${Math.round(m.hostBottom)}, next top ${Math.round(m.belowTop)}, rows ${m.rows}`);
           }
         }
+      }
+    }
+
+    // 1.1.6: phone-width portrait card auto-disables fill-screen mode so content
+    // never clips or collides with a button card below, and fill-mode uses min-height
+    // as a safety net.
+    {
+      const measurePhone = `(() => {
+        const c = document.querySelector("canvas-homework-portrait");
+        const below = document.getElementById("below");
+        const shell = c.shadowRoot.querySelector(".chw-shell");
+        const ha = c.shadowRoot.querySelector("ha-card");
+        const host = c.getBoundingClientRect();
+        const shellRect = shell.getBoundingClientRect();
+        const haRect = ha.getBoundingClientRect();
+        const wrapper = (c.parentElement.classList.contains("cell") ? c.parentElement : c).getBoundingClientRect();
+        let deepest = shellRect.top;
+        const scrollBox = c.shadowRoot.querySelector(".chw-list-scroll");
+        const scrollRect = scrollBox ? scrollBox.getBoundingClientRect() : null;
+        for (const el of c.shadowRoot.querySelectorAll(".chw-title, .chw-week-nav, .chw-chart-card, .chw-student-tab, .chw-list-scroll, .chw-list-card, .chw-empty-week, .chw-row")) {
+          const r = el.getBoundingClientRect();
+          if (r.width <= 0 || r.height <= 0) continue;
+          const insideScroll = scrollBox && el !== scrollBox && scrollBox.contains(el);
+          const visBottom = insideScroll && scrollRect ? Math.min(r.bottom, scrollRect.bottom) : r.bottom;
+          if (visBottom > deepest) deepest = visBottom;
+        }
+        const tabs = [...c.shadowRoot.querySelectorAll(".chw-student-tab")].map((el) => {
+          const r = el.getBoundingClientRect();
+          return { top: r.top, bottom: r.bottom, height: r.height };
+        });
+        const charts = [...c.shadowRoot.querySelectorAll(".chw-chart-card")].map((el) => {
+          const r = el.getBoundingClientRect();
+          const svg = el.querySelector("svg.chw-chart");
+          const svgR = svg ? svg.getBoundingClientRect() : { width: 0, height: 0 };
+          const checkOverlap = (sel) => {
+            const boxes = [...el.querySelectorAll(sel)]
+              .map((n) => n.getBoundingClientRect())
+              .filter((b) => b.width > 0 && b.height > 0)
+              .sort((a, b) => a.left - b.left);
+            for (let i = 1; i < boxes.length; i += 1) {
+              if (boxes[i].left < boxes[i - 1].right - 0.5) return true;
+            }
+            return false;
+          };
+          return {
+            left: r.left,
+            right: r.right,
+            top: r.top,
+            bottom: r.bottom,
+            svgHeight: svgR.height,
+            axisOverlap: checkOverlap("text.chw-axis"),
+            totalOverlap: checkOverlap("text.chw-bar-total"),
+          };
+        });
+        return {
+          top: host.top,
+          hostBottom: host.bottom,
+          haBottom: haRect.bottom,
+          shellBottom: shellRect.bottom,
+          wrapperBottom: wrapper.bottom,
+          deepest,
+          belowTop: below.getBoundingClientRect().top,
+          belowBottom: below.getBoundingClientRect().bottom,
+          belowHeight: below.getBoundingClientRect().height,
+          fitViewport: shell.classList.contains("fit-viewport"),
+          hostHeightStyle: c.style.height,
+          hostMaxHeightStyle: c.style.maxHeight,
+          hostMinHeightStyle: c.style.minHeight,
+          tabs,
+          charts,
+          scrollH: document.documentElement.scrollHeight,
+          vh: window.innerHeight,
+        };
+      })()`;
+
+      const phoneViewports = [
+        [390, 844],
+        [412, 760],
+        [430, 932],
+      ];
+      for (const [width, height] of phoneViewports) {
+        for (const mode of ["sections", "masonry"]) {
+          for (const students of [1, 2, 3]) {
+            for (const empty of [1, 0]) {
+              const url = `http://127.0.0.1:${PAGE_PORT}/preview/stack-r16.html?card=portrait&mode=${mode}&students=${students}&dark=1&empty=${empty}&toolbar=1&below=button`;
+              await open(cdp, url, width, height);
+              await sleep(450);
+              const m = await evaluate(cdp, measurePhone);
+              const label = `phone ${width}x${height} ${mode} ${students}k ${empty ? "empty" : "data"}`;
+              if (m.fitViewport) {
+                throw new Error(`${label}: fill-viewport should auto-disable on phone width`);
+              }
+              if (m.belowTop < m.hostBottom) {
+                throw new Error(`${label}: button overlaps host (${m.belowTop} < ${m.hostBottom})`);
+              }
+              if (m.belowTop < m.wrapperBottom) {
+                throw new Error(`${label}: button overlaps wrapper (${m.belowTop} < ${m.wrapperBottom})`);
+              }
+              if (m.belowTop < m.deepest) {
+                throw new Error(`${label}: button overlaps deepest content (${m.belowTop} < ${m.deepest})`);
+              }
+              if (m.deepest > m.hostBottom + 1) {
+                throw new Error(`${label}: content spills past host (${m.deepest} > ${m.hostBottom})`);
+              }
+              if (students >= 2) {
+                if (m.tabs.length !== students) {
+                  throw new Error(`${label}: expected ${students} tabs, got ${m.tabs.length}`);
+                }
+                for (const t of m.tabs) {
+                  if (t.height < 20 || t.bottom > m.shellBottom + 1 || t.bottom > m.hostBottom + 1) {
+                    throw new Error(`${label}: tab clipped (${JSON.stringify(t)}, hostBottom=${m.hostBottom})`);
+                  }
+                }
+              }
+              if (students === 2) {
+                if (m.charts.length !== 2 || Math.abs(m.charts[0].top - m.charts[1].top) > 2 || m.charts[1].left < m.charts[0].right - 2) {
+                  throw new Error(`${label}: 2-kid charts should stay side by side (${JSON.stringify(m.charts)})`);
+                }
+              }
+              for (const ch of m.charts) {
+                if (ch.svgHeight < 140) {
+                  throw new Error(`${label}: chart SVG squashed (${ch.svgHeight}px < 140px)`);
+                }
+                if (ch.axisOverlap) {
+                  throw new Error(`${label}: chart weekday labels overlap`);
+                }
+                if (ch.totalOverlap) {
+                  throw new Error(`${label}: chart bar point totals overlap`);
+                }
+              }
+              if (width === 390 && height === 844 && mode === "sections" && students === 2 && empty === 1) {
+                const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: true });
+                const dest = path.join(ARTIFACTS, "after_phone_dark_2kids_empty_390x844.png");
+                await writeFile(dest, Buffer.from(image.data, "base64"));
+                console.log(`saved ${dest}`);
+              }
+              if (width === 430 && height === 932 && mode === "sections" && students === 2 && empty === 0) {
+                const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true, captureBeyondViewport: true });
+                const dest = path.join(ARTIFACTS, "after_phone_dark_2kids_data_430x932.png");
+                await writeFile(dest, Buffer.from(image.data, "base64"));
+                console.log(`saved ${dest}`);
+              }
+              if ((width === 390 && students === 2) || (width === 412 && mode === "sections" && students === 2 && empty === 1) || (width === 430 && mode === "sections" && students === 3 && empty === 0)) {
+                console.log(`checked ${label}: hostBottom=${Math.round(m.hostBottom)}, deepest=${Math.round(m.deepest)}, buttonTop=${Math.round(m.belowTop)}, fit=${m.fitViewport}`);
+              }
+            }
+          }
+        }
+      }
+
+      // Cramped fill-mode safety net: vw >= 600 so fill mode is active, but tall stacked charts
+      // exceed the short viewport. min-height lets the card grow instead of clipping.
+      {
+        const url = `http://127.0.0.1:${PAGE_PORT}/preview/stack-r16.html?card=portrait&mode=sections&students=2&dark=1&empty=1&toolbar=1&below=button&stack=1`;
+        await open(cdp, url, 620, 620);
+        await sleep(550);
+        const m = await evaluate(cdp, measurePhone);
+        if (!m.fitViewport) throw new Error("cramped 620x620: expected fill-viewport to be active");
+        if (m.hostHeightStyle || m.hostMaxHeightStyle || !m.hostMinHeightStyle) {
+          throw new Error(`cramped 620x620: expected min-height only, got height="${m.hostHeightStyle}" maxHeight="${m.hostMaxHeightStyle}" minHeight="${m.hostMinHeightStyle}"`);
+        }
+        if (m.belowTop < m.hostBottom || m.belowTop < m.deepest || m.deepest > m.hostBottom + 1) {
+          throw new Error(`cramped 620x620: safety net failed (${JSON.stringify(m)})`);
+        }
+        console.log(`checked cramped fill-mode safety net 620x620: hostBottom=${Math.round(m.hostBottom)}, deepest=${Math.round(m.deepest)}, buttonTop=${Math.round(m.belowTop)}, minHeight=${m.hostMinHeightStyle}`);
+      }
+
+      // Resize across the 600px breakpoint (1080x1920 -> 390x844 -> 1080x1920) with no render loop.
+      {
+        const url = `http://127.0.0.1:${PAGE_PORT}/preview/stack-r16.html?card=portrait&mode=sections&students=2&dark=1&empty=1&toolbar=1&below=button`;
+        await open(cdp, url, 1080, 1920);
+        await sleep(600);
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          window.__r16Renders = 0;
+          const orig = c._render.bind(c);
+          c._render = function() { window.__r16Renders += 1; return orig(); };
+        })()`);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+        await sleep(500);
+        const mPhone = await evaluate(cdp, measurePhone);
+        const r1 = await evaluate(cdp, "window.__r16Renders");
+        await sleep(500);
+        const r2 = await evaluate(cdp, "window.__r16Renders");
+        if (mPhone.fitViewport) throw new Error("resize 1080->390: fitViewport should become false");
+        if (mPhone.belowTop < mPhone.hostBottom || mPhone.belowTop < mPhone.deepest) {
+          throw new Error(`resize 1080->390: overlap (${JSON.stringify(mPhone)})`);
+        }
+        if (r2 !== r1) throw new Error(`resize 1080->390: render loop (${r1} -> ${r2})`);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 1080, height: 1920, deviceScaleFactor: 1, mobile: false });
+        await sleep(600);
+        const mKiosk = await evaluate(cdp, measurePhone);
+        const r3 = await evaluate(cdp, "window.__r16Renders");
+        await sleep(500);
+        const r4 = await evaluate(cdp, "window.__r16Renders");
+        if (!mKiosk.fitViewport) throw new Error("resize 390->1080: fitViewport should become true");
+        if (mKiosk.scrollH > mKiosk.vh + 1 || mKiosk.belowBottom > mKiosk.vh + 1) {
+          throw new Error(`resize 390->1080: kiosk should fit without scroll (${JSON.stringify(mKiosk)})`);
+        }
+        if (r4 !== r3) throw new Error(`resize 390->1080: render loop (${r3} -> ${r4})`);
+        console.log(`checked resize across breakpoint 1080->390->1080: renders settled (${r1}, ${r3}), kiosk ${Math.round(mKiosk.hostBottom - mKiosk.top)}px, page ${mKiosk.scrollH}/${mKiosk.vh}`);
       }
     }
 
