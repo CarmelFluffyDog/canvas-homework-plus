@@ -373,7 +373,7 @@ This release uses a new domain, `canvas_homework_plus`. Home Assistant will not 
 
 1. Remove the old Canvas integration if it is still installed.
 2. Add **Canvas Homework Plus** and paste the school URL and token again.
-3. Update dashboard resources to `/canvas_homework_plus/frontend/canvas-homework-cards.js`.
+3. Remove any old Lovelace resources manually under **Settings → Dashboards → ⋮ (top right) → Resources** (for example `/canvas/frontend/...` or `/canvas/custom-canvas-homework...`). Canvas Homework Plus only manages its own `/canvas_homework_plus/frontend/canvas-homework-cards.js` resource and will not delete resources from other integrations.
 4. Keep the landscape and portrait card types. The cards still look for `sensor.canvas_students`, `sensor.canvas_courses`, `sensor.canvas_assignments`, and `sensor.canvas_submissions` when Home Assistant assigns those entity ids from the sensor names.
 5. Update automations to the new events `canvas_homework_plus_new` and `canvas_homework_plus_done`.
 

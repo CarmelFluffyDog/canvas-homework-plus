@@ -9,7 +9,7 @@ from homeassistant.components.frontend import add_extra_js_url
 from homeassistant.components.http import StaticPathConfig
 from homeassistant.core import HomeAssistant
 
-from .const import CARD_SCRIPT, CARD_SCRIPT_URL, CARD_STATIC_PATH, CARD_VERSION
+from .const import CARD_SCRIPT_URL, CARD_STATIC_PATH, CARD_VERSION
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,19 +42,13 @@ async def async_register_cards(hass: HomeAssistant) -> None:
         for item in list(resources.async_items()):
             url = str(item.get("url", ""))
             item_id = item.get("id")
-            if url.split("?")[0] == CARD_SCRIPT_URL:
+            if url.split("?", 1)[0] == CARD_SCRIPT_URL:
                 if keep_id is None:
                     keep_id = item_id
                     if url != wanted and item_id and getattr(resources, "async_update_item", None):
                         await resources.async_update_item(item_id, {"res_type": "module", "url": wanted})
                 elif item_id:
                     stale.append(item_id)
-            elif item_id and (
-                url.startswith("/canvas/frontend/")
-                or url.startswith("/canvas/custom-canvas-homework")
-                or CARD_SCRIPT in url and CARD_STATIC_PATH not in url
-            ):
-                stale.append(item_id)
         if keep_id is None and getattr(resources, "async_create_item", None):
             await resources.async_create_item({"res_type": "module", "url": wanted})
             keep_id = "created"
@@ -64,7 +58,7 @@ async def async_register_cards(hass: HomeAssistant) -> None:
                     try:
                         await resources.async_delete_item(item_id)
                     except Exception:  # pylint: disable=broad-except
-                        _LOGGER.debug("Could not remove an old Canvas card resource")
+                        _LOGGER.debug("Could not remove duplicate Canvas Homework Plus card resource")
         registered = keep_id is not None
 
     if not registered:

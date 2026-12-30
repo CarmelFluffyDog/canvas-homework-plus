@@ -10,7 +10,7 @@ OBSERVER_TOKEN_HELP_URL = (
 )
 PLATFORMS = ["sensor"]
 
-CARD_VERSION = "1.1.7"
+CARD_VERSION = "1.1.8"
 CARD_SCRIPT = "canvas-homework-cards.js"
 CARD_STATIC_PATH = f"/{DOMAIN}/frontend"
 CARD_SCRIPT_URL = f"{CARD_STATIC_PATH}/{CARD_SCRIPT}"

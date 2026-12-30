@@ -358,8 +358,8 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
     id: course.id,
     name: course.name,
     student_id: String(course.student),
-    enrollments: [{ user_id: course.student }],
-    term: { start_at: "2026-08-15T00:00:00Z", end_at: "2027-06-10T00:00:00Z" },
+    student_ids: [String(course.student)],
+    ...(legacy ? { enrollments: [{ user_id: course.student }] } : {}),
   }));
 
   const includeShared = shared && studentIds.has(101) && studentIds.has(102);
@@ -377,8 +377,7 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
         id: SHARED_COURSE.id,
         name: SHARED_COURSE.name,
         student_id: String(student),
-        ...(legacy ? {} : { student_ids: sharedStudents }),
-        enrollments: [{ user_id: student }],
+        ...(legacy ? { enrollments: [{ user_id: student }] } : { student_ids: sharedStudents }),
       });
     });
   }
@@ -396,13 +395,12 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
       course_id: assignment.course_id,
       course_name: course.name,
       student_id: String(student.id),
-      student_name: student.name,
+      student_ids: [String(student.id)],
       due_at: assignment.due_at,
       points_possible: assignment.points_possible,
       missing: Boolean(assignment.missing),
       html_url: `https://canvas.example.edu/courses/${assignment.course_id}/assignments/${assignment.id}`,
-      submission_status: assignment.missing ? "missing" : "unsubmitted",
-      has_submitted_submissions: false,
+      workflow_state: "unsubmitted",
     };
   });
 
@@ -436,7 +434,6 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
           points_possible: assignment.points_possible,
           missing: false,
           html_url: `https://canvas.example.edu/courses/${SHARED_COURSE.id}/assignments/${assignment.id}`,
-          has_submitted_submissions: false,
         });
       });
     });
@@ -445,7 +442,7 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
         assignment_id: submission.assignment_id,
         course_id: SHARED_COURSE.id,
         student_id: String(submission.student),
-        user_id: submission.student,
+        ...(legacy ? { user_id: submission.student } : {}),
         workflow_state: submission.workflow_state,
         missing: Boolean(submission.missing),
         late: false,
@@ -463,11 +460,11 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
     states: {
       "sensor.canvas_students": {
         state: students.length,
-        attributes: { student: students, student_count: students.length, overdue_mode: overdueMode, days_ahead: daysAhead },
+        attributes: { students, student: students, student_count: students.length, overdue_mode: overdueMode, days_ahead: daysAhead },
       },
       "sensor.canvas_courses": {
         state: courses.length,
-        attributes: { course: courses, course_count: courses.length, overdue_mode: overdueMode, days_ahead: daysAhead },
+        attributes: { courses, course: courses, course_count: courses.length, overdue_mode: overdueMode, days_ahead: daysAhead },
       },
       "sensor.canvas_assignments": {
         state: assignments.length,
@@ -481,7 +478,7 @@ export function buildHass({ studentCount = 3, overdueMode = "missing", daysAhead
       },
       "sensor.canvas_submissions": {
         state: submissions.length,
-        attributes: { submission: submissions, submission_count: submissions.length, overdue_mode: overdueMode, days_ahead: daysAhead },
+        attributes: { submissions, submission: submissions, submission_count: submissions.length, overdue_mode: overdueMode, days_ahead: daysAhead },
       },
       "sensor.canvas_grades": {
         state: parentGrades.courseGrades.length,

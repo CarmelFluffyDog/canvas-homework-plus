@@ -16,6 +16,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 from .const import DOMAIN, EVENT_HOMEWORK_DONE, EVENT_HOMEWORK_NEW
 from .filters import assignment_students, index_submissions, submission_done, submission_for
 from .grades import detect_grade_events
+from .storage import async_load_with_legacy_migration
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -110,15 +111,13 @@ class HomeworkCollectionSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         rows = self._rows()
-        attributes = {
-            self._singular: rows,
+        return {
             self._key: rows,
             f"{self._singular}_count": len(rows),
             "overdue_mode": (self.coordinator.data or {}).get("overdue_mode"),
             "school_url": (self.coordinator.data or {}).get("school_url"),
             "days_ahead": (self.coordinator.data or {}).get("days_ahead"),
         }
-        return attributes
 
 
 class GradesCollectionSensor(CoordinatorEntity, SensorEntity):
@@ -248,13 +247,20 @@ class HomeworkChangeSensor(HomeworkCollectionSensor):
         self._hass = hass
         self._seen: dict[str, set[str]] = {}
         self._done: dict[str, set[str]] = {}
-        self._store = Store(hass, 1, f"{DOMAIN}.homework_seen")
+        self._done_seeded = False
+        self._legacy_key = f"{DOMAIN}.homework_seen"
+        self._store = Store(hass, 1, f"{DOMAIN}.homework_seen.{entry.entry_id}")
         self._ready = False
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"assignment_count": len(self._rows())}
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
         await self._restore()
         self._ready = True
+        await self._async_note_changes()
 
     def _handle_coordinator_update(self) -> None:
         self.hass.async_create_task(self._async_note_changes())
@@ -268,32 +274,55 @@ class HomeworkChangeSensor(HomeworkCollectionSensor):
         submissions = index_submissions(
             [item for item in snapshot.get("submissions") or [] if isinstance(item, dict)]
         )
-        current: dict[str, dict[str, dict[str, Any]]] = {}
+
+        displayed: dict[str, dict[str, dict[str, Any]]] = {}
         for assignment in snapshot.get("assignments") or []:
             if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
                 continue
             for student_id in assignment_students(assignment):
-                current.setdefault(student_id, {})[str(assignment["id"])] = assignment
+                displayed.setdefault(student_id, {})[str(assignment["id"])] = assignment
+
+        # Detect submission transitions on unfiltered assignments so
+        # canvas_homework_plus_done still fires when show_completed is off.
+        raw_unfiltered = snapshot.get("all_assignments")
+        if raw_unfiltered is None:
+            raw_unfiltered = snapshot.get("assignments") or []
+        unfiltered: dict[str, dict[str, dict[str, Any]]] = {}
+        for assignment in raw_unfiltered:
+            if not isinstance(assignment, dict) or assignment.get("id") in (None, ""):
+                continue
+            for student_id in assignment_students(assignment):
+                unfiltered.setdefault(student_id, {})[str(assignment["id"])] = assignment
 
         first_pass = not self._seen
-        for student_id, assignments in current.items():
+        done_seeded = bool(getattr(self, "_done_seeded", False))
+
+        for student_id, assignments in displayed.items():
+            seen = self._seen.setdefault(student_id, set())
+            for assignment_id, assignment in assignments.items():
+                if assignment_id not in seen:
+                    seen.add(assignment_id)
+                    if not first_pass:
+                        submission = submission_for(submissions, student_id, assignment_id)
+                        self._emit(EVENT_HOMEWORK_NEW, student_id, assignment, students.get(student_id), submission)
+
+        for student_id, assignments in unfiltered.items():
             seen = self._seen.setdefault(student_id, set())
             done = self._done.setdefault(student_id, set())
             for assignment_id, assignment in assignments.items():
                 submission = submission_for(submissions, student_id, assignment_id)
                 finished = submission_done(assignment, submission)
-                if assignment_id not in seen:
-                    seen.add(assignment_id)
-                    if not first_pass:
-                        self._emit(EVENT_HOMEWORK_NEW, student_id, assignment, students.get(student_id), submission)
                 if finished and assignment_id not in done:
                     done.add(assignment_id)
-                    if not first_pass:
+                    if not first_pass and (done_seeded or assignment_id in seen):
                         self._emit(EVENT_HOMEWORK_DONE, student_id, assignment, students.get(student_id), submission)
+
+        self._done_seeded = True
         await self._store.async_save(
             {
                 "seen": {student_id: sorted(ids) for student_id, ids in self._seen.items()},
                 "done": {student_id: sorted(ids) for student_id, ids in self._done.items()},
+                "done_seeded": True,
             }
         )
 
@@ -325,8 +354,20 @@ class HomeworkChangeSensor(HomeworkCollectionSensor):
         self._hass.bus.async_fire(event_name, payload)
 
     async def _restore(self) -> None:
+        snapshot = self.coordinator.data or {}
+        student_ids = {
+            str(item.get("id"))
+            for item in snapshot.get("students") or []
+            if isinstance(item, dict) and item.get("id") not in (None, "")
+        }
         try:
-            saved = await self._store.async_load()
+            saved = await async_load_with_legacy_migration(
+                self._hass,
+                self._entry,
+                self._store,
+                self._legacy_key,
+                student_ids=student_ids,
+            )
         except Exception as err:  # pylint: disable=broad-except
             _LOGGER.debug("Could not restore homework event state: %s", err)
             return
@@ -334,6 +375,7 @@ class HomeworkChangeSensor(HomeworkCollectionSensor):
             return
         self._seen = {student_id: set(ids) for student_id, ids in (saved.get("seen") or {}).items()}
         self._done = {student_id: set(ids) for student_id, ids in (saved.get("done") or {}).items()}
+        self._done_seeded = bool(saved.get("done_seeded"))
 
 
 class GradeChangeSensor(CoordinatorEntity, SensorEntity):
@@ -341,10 +383,12 @@ class GradeChangeSensor(CoordinatorEntity, SensorEntity):
 
     def __init__(self, coordinator, entry: ConfigEntry, hass: HomeAssistant) -> None:
         super().__init__(coordinator)
+        self._entry = entry
         self._attr_name = "Canvas Grade Events"
         self._attr_unique_id = f"{entry.entry_id}_grade_events"
         self._hass = hass
-        self._store = Store(hass, 1, f"{DOMAIN}.grades_seen")
+        self._legacy_key = f"{DOMAIN}.grades_seen"
+        self._store = Store(hass, 1, f"{DOMAIN}.grades_seen.{entry.entry_id}")
         self._state: dict[str, Any] = {}
         self._ready = False
 
@@ -355,8 +399,20 @@ class GradeChangeSensor(CoordinatorEntity, SensorEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
+        snapshot = self.coordinator.data or {}
+        student_ids = {
+            str(item.get("id"))
+            for item in snapshot.get("students") or []
+            if isinstance(item, dict) and item.get("id") not in (None, "")
+        }
         try:
-            saved = await self._store.async_load()
+            saved = await async_load_with_legacy_migration(
+                self._hass,
+                self._entry,
+                self._store,
+                self._legacy_key,
+                student_ids=student_ids,
+            )
             if isinstance(saved, dict):
                 self._state = saved
         except Exception as err:  # pylint: disable=broad-except
