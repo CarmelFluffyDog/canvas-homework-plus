@@ -1000,6 +1000,218 @@ async function main() {
       }
     }
 
+    // 1.1.7: mobile fullscreen chart overlay fits all 7 days with tall bars, no overflow,
+    // compact labels, Day details tap, rotation without render loop, and clean close.
+    {
+      const measureOverlay = `(() => {
+        const c = document.querySelector("canvas-homework-portrait");
+        const overlay = c.shadowRoot.querySelector(".chw-overlay");
+        if (!overlay) return { open: false, bodyOverflow: document.body.style.overflow };
+        const dialog = overlay.querySelector(".chw-dialog");
+        const chartPanel = overlay.querySelector(".chw-dialog-chart");
+        const dayPanel = overlay.querySelector(".chw-dialog-day");
+        const svg = overlay.querySelector("svg.chw-overlay-chart");
+        const dR = dialog.getBoundingClientRect();
+        const cR = chartPanel.getBoundingClientRect();
+        const dayR = dayPanel.getBoundingClientRect();
+        const sR = svg ? svg.getBoundingClientRect() : { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 };
+        const axisNodes = [...overlay.querySelectorAll("svg.chw-overlay-chart text.chw-axis")];
+        const visibleDays = axisNodes.filter((n) => {
+          const r = n.getBoundingClientRect();
+          return r.width > 0 && r.left >= cR.left - 1 && r.right <= cR.right + 1;
+        }).map((n) => n.textContent.trim());
+        const checkOverlap = (sel) => {
+          const boxes = [...overlay.querySelectorAll(sel)]
+            .map((n) => n.getBoundingClientRect())
+            .filter((b) => b.width > 0 && b.height > 0)
+            .sort((a, b) => a.left - b.left);
+          for (let i = 1; i < boxes.length; i += 1) {
+            if (boxes[i].left < boxes[i - 1].right - 0.5) return true;
+          }
+          return false;
+        };
+        const segLabels = overlay.querySelectorAll("svg.chw-overlay-chart text.chw-seg-label").length;
+        const rows = dayPanel.querySelectorAll(".chw-row").length;
+        return {
+          open: true,
+          bodyOverflow: document.body.style.overflow,
+          scrollY: window.scrollY,
+          dialogW: dR.width,
+          dialogH: dR.height,
+          dialogLeft: dR.left,
+          dialogRight: dR.right,
+          dialogTop: dR.top,
+          dialogBottom: dR.bottom,
+          panelRight: cR.right,
+          panelScrollW: chartPanel.scrollWidth,
+          panelClientW: chartPanel.clientWidth,
+          dayPanelH: dayR.height,
+          svgW: sR.width,
+          svgH: sR.height,
+          svgRight: sR.right,
+          svgPct: sR.height / dR.height,
+          visibleDaysCount: visibleDays.length,
+          visibleDays,
+          axisOverlap: checkOverlap("svg.chw-overlay-chart text.chw-axis"),
+          subAxisOverlap: checkOverlap("svg.chw-overlay-chart text.chw-axis-sub"),
+          totalOverlap: checkOverlap("svg.chw-overlay-chart text.chw-bar-total"),
+          segLabels,
+          dayTitle: dayPanel.querySelector("h3")?.textContent?.trim() || "",
+          dayRows: rows,
+        };
+      })()`;
+
+      const injectSparse = `(() => {
+        const c = document.querySelector("canvas-homework-portrait");
+        const hass = structuredClone(c._hass);
+        const aState = hass.states["sensor.canvas_assignments"];
+        const key = Array.isArray(aState?.attributes?.assignment) ? "assignment" : "assignments";
+        if (aState?.attributes && Array.isArray(aState.attributes[key])) {
+          const base = aState.attributes[key].filter((a) => String(a.student_id) !== "101" && !(Array.isArray(a.student_ids) && a.student_ids.map(String).includes("101")));
+          base.push(
+            { id: "sp1", student_id: 101, course_id: 201, course_name: "Pre-Algebra 7-Studer", name: "Worksheet 5.1", due_at: "2026-12-29T15:00:00", points_possible: 5 },
+            { id: "sp2", student_id: 101, course_id: 201, course_name: "Pre-Algebra 7-Studer", name: "Homework 5.2", due_at: "2026-12-30T15:00:00", points_possible: 10 },
+            { id: "sp3", student_id: 101, course_id: 202, course_name: "Gospel of Luke-Churchill", name: "Unit Test", due_at: "2027-01-01T15:00:00", points_possible: 100 }
+          );
+          aState.attributes[key] = base;
+        }
+        c.hass = hass;
+      })()`;
+
+      const overlayPhoneCases = [
+        { width: 360, height: 780, students: 1, sparse: false },
+        { width: 360, height: 780, students: 3, sparse: false },
+        { width: 390, height: 844, students: 2, sparse: false },
+        { width: 390, height: 844, students: 2, sparse: true },
+        { width: 430, height: 932, students: 2, sparse: false },
+        { width: 430, height: 932, students: 3, sparse: true },
+      ];
+
+      for (const tc of overlayPhoneCases) {
+        const url = `http://127.0.0.1:${PAGE_PORT}/preview/stack-r16.html?card=portrait&mode=sections&students=${tc.students}&dark=1&empty=0&toolbar=1&below=button`;
+        await open(cdp, url, tc.width, tc.height);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: tc.width, height: tc.height, deviceScaleFactor: 2, mobile: true });
+        await sleep(350);
+        if (tc.sparse) {
+          await evaluate(cdp, injectSparse);
+          await sleep(200);
+        }
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          c.shadowRoot.querySelector(".chw-expand-btn").click();
+        })()`);
+        await sleep(450);
+        const m = await evaluate(cdp, measureOverlay);
+        const label = `overlay ${tc.width}x${tc.height} ${tc.students}k ${tc.sparse ? "sparse" : "data"}`;
+        if (!m.open) throw new Error(`${label}: overlay did not open`);
+        if (m.bodyOverflow !== "hidden") throw new Error(`${label}: expected body scroll lock, got "${m.bodyOverflow}"`);
+        if (m.svgRight > m.panelRight + 1 || m.panelScrollW > m.panelClientW + 1) {
+          throw new Error(`${label}: chart overflows overlay panel (${JSON.stringify(m)})`);
+        }
+        if (m.visibleDaysCount !== 7) {
+          throw new Error(`${label}: expected 7 visible days, got ${m.visibleDaysCount} (${JSON.stringify(m.visibleDays)})`);
+        }
+        if (m.svgPct < 0.445) {
+          throw new Error(`${label}: SVG height too small (${Math.round(m.svgPct * 100)}% < 45%)`);
+        }
+        if (m.axisOverlap || m.subAxisOverlap || m.totalOverlap) {
+          throw new Error(`${label}: label overlap (${JSON.stringify(m)})`);
+        }
+        if (m.segLabels !== 0) {
+          throw new Error(`${label}: narrow phone bars should hide in-bar labels, got ${m.segLabels}`);
+        }
+        if (m.dialogRight > tc.width + 1 || m.dialogBottom > tc.height + 1) {
+          throw new Error(`${label}: dialog exceeds viewport (${JSON.stringify(m)})`);
+        }
+
+        // Tap a bar with assignments and verify Day details populates without jumping page scroll.
+        const scrollBeforeTap = m.scrollY;
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          const days = [...c.shadowRoot.querySelectorAll(".chw-overlay .chw-day-hit")];
+          const target = days.find((g) => g.querySelectorAll("rect:not(.chw-day-outline):not(.chw-bar-base)").length > 0) || days[1];
+          target.dispatchEvent(new MouseEvent("click", { bubbles: true, composed: true }));
+        })()`);
+        await sleep(300);
+        const mTapped = await evaluate(cdp, measureOverlay);
+        if (mTapped.dayTitle === "Day details" || mTapped.dayRows < 1) {
+          throw new Error(`${label}: tapping a bar did not populate Day details (${JSON.stringify(mTapped)})`);
+        }
+        if (Math.abs(mTapped.scrollY - scrollBeforeTap) > 2) {
+          throw new Error(`${label}: tapping a bar jumped page scroll (${scrollBeforeTap} -> ${mTapped.scrollY})`);
+        }
+
+        // Close cleanly and verify body scroll lock is restored.
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          c.shadowRoot.querySelector('[data-overlay-close="button"]').click();
+        })()`);
+        await sleep(300);
+        const mClosed = await evaluate(cdp, measureOverlay);
+        if (mClosed.open || mClosed.bodyOverflow === "hidden") {
+          throw new Error(`${label}: overlay did not close cleanly (${JSON.stringify(mClosed)})`);
+        }
+        console.log(`checked ${label}: svg ${Math.round(m.svgW)}x${Math.round(m.svgH)} (${Math.round(m.svgPct * 100)}%), 7 days [${m.visibleDays.join(",")}], tap="${mTapped.dayTitle}"`);
+      }
+
+      // Rotation / resize while overlay is open: 390x844 -> 844x390 -> 390x844, no render loop.
+      {
+        const url = `http://127.0.0.1:${PAGE_PORT}/preview/stack-r16.html?card=portrait&mode=sections&students=2&dark=1&empty=0&toolbar=1&below=button`;
+        await open(cdp, url, 390, 844);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await sleep(350);
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          c.shadowRoot.querySelector(".chw-expand-btn").click();
+        })()`);
+        await sleep(450);
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          window.__r17Renders = 0;
+          const orig = c._render.bind(c);
+          c._render = function() { window.__r17Renders += 1; return orig(); };
+        })()`);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 844, height: 390, deviceScaleFactor: 2, mobile: true });
+        await sleep(450);
+        const mRot = await evaluate(cdp, measureOverlay);
+        const r1 = await evaluate(cdp, "window.__r17Renders");
+        await sleep(400);
+        const r2 = await evaluate(cdp, "window.__r17Renders");
+        if (!mRot.open || mRot.visibleDaysCount !== 7 || mRot.svgRight > mRot.panelRight + 1) {
+          throw new Error(`overlay rotate 390->844 failed: ${JSON.stringify(mRot)}`);
+        }
+        if (r2 !== r1) throw new Error(`overlay rotate 390->844 render loop: ${r1} -> ${r2}`);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+        await sleep(450);
+        const mBack = await evaluate(cdp, measureOverlay);
+        const r3 = await evaluate(cdp, "window.__r17Renders");
+        await sleep(400);
+        const r4 = await evaluate(cdp, "window.__r17Renders");
+        if (!mBack.open || mBack.visibleDaysCount !== 7 || mBack.svgRight > mBack.panelRight + 1 || mBack.svgPct < 0.445) {
+          throw new Error(`overlay rotate back 844->390 failed: ${JSON.stringify(mBack)}`);
+        }
+        if (r4 !== r3) throw new Error(`overlay rotate back 844->390 render loop: ${r3} -> ${r4}`);
+        console.log(`checked overlay rotation 390x844->844x390->390x844: renders settled (${r1}, ${r3}), svg ${Math.round(mBack.svgW)}x${Math.round(mBack.svgH)}`);
+      }
+
+      // Kiosk 1080x1920 overlay unchanged.
+      {
+        const url = `http://127.0.0.1:${PAGE_PORT}/preview/stack-r16.html?card=portrait&mode=sections&students=2&dark=1&empty=0&toolbar=1&below=button`;
+        await open(cdp, url, 1080, 1920);
+        await sleep(450);
+        await evaluate(cdp, `(() => {
+          const c = document.querySelector("canvas-homework-portrait");
+          c.shadowRoot.querySelector(".chw-expand-btn").click();
+        })()`);
+        await sleep(450);
+        const mK = await evaluate(cdp, measureOverlay);
+        if (!mK.open || mK.visibleDaysCount !== 7 || mK.svgRight > mK.panelRight + 1 || mK.svgPct < 0.45 || mK.segLabels < 10) {
+          throw new Error(`overlay kiosk 1080x1920 regression: ${JSON.stringify(mK)}`);
+        }
+        console.log(`checked overlay kiosk 1080x1920: svg ${Math.round(mK.svgW)}x${Math.round(mK.svgH)} (${Math.round(mK.svgPct * 100)}%), segLabels=${mK.segLabels}`);
+      }
+    }
+
     for (const shot of CONFIG_SHOTS) {
       await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
       const step = await evaluate(cdp, "window.__PREVIEW_STEP");

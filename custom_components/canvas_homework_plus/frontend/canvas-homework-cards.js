@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.6";
+const CARD_VERSION = "1.1.7";
 
 /** True when Home Assistant renders this card as a preview in the card picker or editor. */
 function isPickerPreview(el) {
@@ -1404,7 +1404,12 @@ function cardStyles(layout) {
       display: flex;
       align-items: center;
       justify-content: center;
-      padding: 16px;
+      padding:
+        max(16px, env(safe-area-inset-top, 0px))
+        max(16px, env(safe-area-inset-right, 0px))
+        max(16px, env(safe-area-inset-bottom, 0px))
+        max(16px, env(safe-area-inset-left, 0px));
+      overscroll-behavior: contain;
       opacity: 0;
       transition: opacity 180ms ease;
     }
@@ -1427,6 +1432,7 @@ function cardStyles(layout) {
       border: 1px solid var(--chw-line);
       box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
       overflow: hidden;
+      overscroll-behavior: contain;
       transform: translateY(14px) scale(0.985);
       transition: transform 180ms ease;
     }
@@ -1461,6 +1467,8 @@ function cardStyles(layout) {
       min-width: 0;
       min-height: 0;
       overflow: auto;
+      overscroll-behavior: contain;
+      -webkit-overflow-scrolling: touch;
       border: 1px solid var(--chw-line);
       border-radius: 12px;
       padding: 12px;
@@ -1488,22 +1496,55 @@ function cardStyles(layout) {
       stroke: var(--primary-color, #0b6bcb);
       stroke-width: 1.5;
     }
-    .chw-overlay-chart .chw-seg-label,
-    .chw-overlay-chart .chw-axis,
-    .chw-overlay-chart .chw-axis-sub,
-    .chw-overlay-chart .chw-bar-total {
-      font-size: var(--chw-overlay-font, 13px);
-    }
+    .chw-overlay-chart .chw-seg-label { font-size: var(--chw-overlay-font, 13px); }
+    .chw-overlay-chart .chw-axis { font-size: var(--chw-overlay-axis-font, var(--chw-overlay-font, 13px)); }
+    .chw-overlay-chart .chw-axis-sub { font-size: var(--chw-overlay-sub-font, var(--chw-overlay-font, 13px)); }
+    .chw-overlay-chart .chw-bar-total { font-size: var(--chw-overlay-total-font, var(--chw-overlay-font, 13px)); }
+    .chw-overlay-chart text.chw-bar-pts.is-stacked { font-size: calc(var(--chw-overlay-total-font, var(--chw-overlay-font, 13px)) * 0.55); }
     .chw-seg-label { font-weight: 650; pointer-events: none; }
     .chw-dialog-day h3 { margin: 0 0 8px; font-size: 1.05rem; }
     @media (max-width: 1100px) {
       .chw-dialog-body { grid-template-columns: 1fr; grid-template-rows: minmax(280px, 58%) minmax(0, 1fr); }
     }
     @media (max-width: 820px) {
-      .chw-dialog { width: calc(100vw - 16px); height: calc(100dvh - 16px); }
-      .chw-dialog-body { grid-template-columns: 1fr; grid-template-rows: minmax(240px, 48%) minmax(0, 1fr); }
-      .chw-dialog-chart { overflow-x: auto; overflow-y: hidden; }
-      .chw-overlay-chart { min-width: 680px; height: auto; }
+      .chw-overlay {
+        padding:
+          max(8px, env(safe-area-inset-top, 0px))
+          max(8px, env(safe-area-inset-right, 0px))
+          max(8px, env(safe-area-inset-bottom, 0px))
+          max(8px, env(safe-area-inset-left, 0px));
+      }
+      .chw-dialog {
+        width: 100%;
+        height: 100%;
+        max-width: 100%;
+        max-height: 100dvh;
+        border-radius: 14px;
+      }
+      .chw-dialog-bar { padding: 6px 10px; gap: 6px; }
+      .chw-dialog-bar h2 { font-size: 1.05rem; }
+      .chw-icon-btn { width: 38px; height: 38px; font-size: 1.15rem; }
+      .chw-week-nav.is-overlay { padding: 5px 10px; gap: 6px; }
+      .chw-week-nav.is-overlay .chw-week-btn { width: 38px; min-height: 38px; }
+      .chw-week-nav.is-overlay .chw-week-title { font-size: 1.02rem; }
+      .chw-week-nav.is-overlay .chw-week-sub { font-size: 0.76rem; }
+      .chw-dialog-body {
+        grid-template-columns: 1fr;
+        grid-template-rows: minmax(0, 70%) minmax(0, 1fr);
+        gap: 8px;
+        padding: 6px 10px 8px;
+      }
+      .chw-dialog-chart { overflow: hidden; padding: 8px 8px 6px; }
+      .chw-overlay-chart { min-width: 0; width: 100%; height: 100%; }
+      .chw-dialog-chart .chw-legend {
+        margin-top: 4px;
+        gap: 2px 8px;
+        max-height: 64px;
+        overflow-y: auto;
+      }
+      .chw-dialog .chw-legend-item { font-size: 0.72rem; line-height: 1.25; }
+      .chw-dialog .chw-swatch { width: 9px; height: 9px; }
+      .chw-dialog-day { padding: 10px; }
     }
     @media (prefers-reduced-motion: reduce) {
       .chw-overlay, .chw-dialog { transition: none; }
@@ -1788,27 +1829,49 @@ function truncateLabel(text, maxChars) {
 
 function renderOverlayChart(student, selectedDayKey, size = {}) {
   const dims = size && typeof size === "object" ? size : {};
-  const width = Math.max(320, Math.round(dims.width || 920));
-  const height = Math.max(280, Math.round(dims.height || 520));
+  const width = Math.max(240, Math.round(dims.width || 920));
+  const height = Math.max(180, Math.round(dims.height || 520));
+  const narrow = width < 560;
   const fontSize = Math.max(12, Math.min(18, Math.round(height / 38)));
-  const pad = {
-    top: 34,
-    right: 14,
-    bottom: 48,
-    left: 14,
-  };
-  const innerW = width - pad.left - pad.right;
-  const innerH = height - pad.top - pad.bottom;
-  const gap = Math.max(10, Math.round(width * 0.012));
-  const barW = (innerW - gap * (student.days.length - 1)) / student.days.length;
+  const padX = narrow ? 8 : 14;
+  const innerW = width - padX * 2;
+  const gap = narrow
+    ? Math.max(4, Math.min(8, Math.round(width * 0.016)))
+    : Math.max(10, Math.round(width * 0.012));
+  const barW = Math.max(8, (innerW - gap * (student.days.length - 1)) / student.days.length);
+  const slot = barW + gap;
+  const singleWeekday = narrow && slot < 44;
+  const compactDayLabel = narrow && slot < 64;
+  const shortDateOnly = narrow && slot < 38;
+  const axisFont = narrow
+    ? Math.max(11, Math.min(fontSize, Math.floor(slot / (singleWeekday ? 2.2 : 3.2))))
+    : fontSize;
+  const subFont = narrow
+    ? Math.max(10, Math.min(axisFont, Math.floor(slot / (shortDateOnly ? 2.4 : 3.9))))
+    : fontSize;
   const maxTotal = student.maxTotal || MIN_SEGMENT;
-  const overlayTotalFont = Math.max(15, Math.round(fontSize * 1.25));
-  const overlayModes = student.days
-    .filter((day) => day.segments.length)
-    .map((day) => dayTotalMode(barW + gap, overlayTotalFont, formatDayTotal(day.pointsTotal)));
-  const overlayTotalMode = overlayModes.includes('none') ? 'none' : overlayModes.includes('stacked') ? 'stacked' : 'inline';
-  const minLabelHeight = Math.max(18, fontSize + 6);
-  const minPointsHeight = Math.max(34, fontSize * 2 + 8);
+  const activeDays = student.days.filter((day) => day.segments.length);
+  const maxTotalChars = activeDays.reduce((max, day) => Math.max(max, formatDayTotal(day.pointsTotal).length), 0);
+  const overlayTotalFont = narrow
+    ? Math.max(11, Math.min(Math.round(fontSize * 1.15), maxTotalChars > 0 ? Math.floor((slot - 2) / (maxTotalChars * 0.66)) : fontSize))
+    : Math.max(15, Math.round(fontSize * 1.25));
+  const overlayModes = activeDays.map((day) => dayTotalMode(slot, overlayTotalFont, formatDayTotal(day.pointsTotal)));
+  const overlayTotalMode = overlayModes.includes("none") ? "none" : overlayModes.includes("stacked") ? "stacked" : "inline";
+  const pad = {
+    top: narrow
+      ? Math.max(24, overlayTotalFont + 10 + (overlayTotalMode === "stacked" ? Math.round(overlayTotalFont * 0.65) : 0))
+      : 34,
+    right: padX,
+    bottom: narrow ? Math.max(34, axisFont + subFont + 14) : 48,
+    left: padX,
+  };
+  const innerH = Math.max(40, height - pad.top - pad.bottom);
+  const minLabelHeight = Math.max(22, fontSize + 8);
+  const minPointsHeight = Math.max(36, fontSize * 2 + 10);
+  const minLabelBarW = 58;
+  const hitPad = narrow ? Math.min(3, gap / 2) : 4;
+  const axisY = narrow ? height - subFont - 8 : height - 26;
+  const dateY = narrow ? height - 4 : height - 8;
 
   const bars = student.days
     .map((day, index) => {
@@ -1825,7 +1888,7 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
               `<rect class="chw-seg-divider" x="${x.toFixed(2)}" y="${(y - 0.75).toFixed(2)}" width="${barW.toFixed(2)}" height="1.5"></rect>`
             );
           }
-          if (segH >= minLabelHeight && barW >= 48) {
+          if (segH >= minLabelHeight && barW >= minLabelBarW) {
             const ink = contrastInk(segment.color);
             const maxChars = Math.max(4, Math.floor((barW - 10) / (fontSize * 0.56)));
             const name = truncateLabel(segment.name, maxChars);
@@ -1843,20 +1906,26 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
           return `<rect x="${x.toFixed(2)}" y="${y.toFixed(2)}" width="${barW.toFixed(2)}" height="${segH.toFixed(2)}" rx="2" fill="${segment.color}"></rect>`;
         })
         .join("");
+      const baseline = day.segments.length
+        ? ""
+        : `<rect x="${x.toFixed(2)}" y="${(pad.top + innerH - 2).toFixed(2)}" width="${barW.toFixed(2)}" height="2" rx="1" class="chw-bar-base"></rect>`;
       const totalLabel = day.segments.length
-        ? renderDayTotal(day, x + barW / 2, Math.max(overlayTotalFont + 2, y - 8 - (overlayTotalMode === "stacked" ? overlayTotalFont * 0.6 : 0)), overlayTotalMode, y, overlayTotalFont)
+        ? renderDayTotal(day, x + barW / 2, Math.max(overlayTotalFont + 2, y - 6 - (overlayTotalMode === "stacked" ? overlayTotalFont * 0.6 : 0)), overlayTotalMode, y, overlayTotalFont)
         : "";
       const selected = day.key === selectedDayKey;
       const dayName = `${day.label} ${day.shortDate}, ${formatDayTotal(day.pointsTotal)} points`;
+      const axisText = singleWeekday ? day.label.slice(0, 1) : compactDayLabel ? day.label : day.isToday ? "Today" : day.label;
+      const dateText = shortDateOnly ? String(day.date.getDate()) : day.shortDate;
       return `
         <g class="chw-day-hit${selected ? " is-selected" : ""}" data-day-key="${escapeHtml(day.key)}" role="button" tabindex="0" aria-pressed="${selected ? "true" : "false"}" aria-label="${escapeHtml(dayName)}">
-          <rect class="chw-day-outline" x="${(x - 4).toFixed(2)}" y="${pad.top - 8}" width="${(barW + 8).toFixed(2)}" height="${innerH + 16}" rx="6" fill="transparent"></rect>
+          <rect class="chw-day-outline" x="${(x - hitPad).toFixed(2)}" y="${pad.top - 8}" width="${(barW + hitPad * 2).toFixed(2)}" height="${innerH + 16}" rx="6" fill="transparent"></rect>
+          ${baseline}
           ${segments}
           ${dividers.join("")}
           ${labels.join("")}
           ${totalLabel}
-          <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 26).toFixed(2)}" text-anchor="middle" class="chw-axis${day.isToday ? " is-today" : ""}">${escapeHtml(day.isToday ? "Today" : day.label)}</text>
-          <text x="${(x + barW / 2).toFixed(2)}" y="${(height - 8).toFixed(2)}" text-anchor="middle" class="chw-axis-sub">${escapeHtml(day.shortDate)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${axisY.toFixed(2)}" text-anchor="middle" class="chw-axis${day.isToday ? " is-today" : ""}">${escapeHtml(axisText)}</text>
+          <text x="${(x + barW / 2).toFixed(2)}" y="${dateY.toFixed(2)}" text-anchor="middle" class="chw-axis-sub">${escapeHtml(dateText)}</text>
         </g>`;
     })
     .join("");
@@ -1871,8 +1940,9 @@ function renderOverlayChart(student, selectedDayKey, size = {}) {
     )
     .join("");
 
+  const svgStyle = `--chw-overlay-font:${fontSize}px;--chw-overlay-axis-font:${axisFont}px;--chw-overlay-sub-font:${subFont}px;--chw-overlay-total-font:${overlayTotalFont}px`;
   return `
-    <svg class="chw-overlay-chart" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" style="--chw-overlay-font:${fontSize}px" role="img" aria-label="Enlarged homework chart for ${escapeHtml(student.fullName)}">
+    <svg class="chw-overlay-chart" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" preserveAspectRatio="xMidYMid meet" style="${svgStyle}" role="img" aria-label="Enlarged homework chart for ${escapeHtml(student.fullName)}">
       ${bars}
     </svg>
     <div class="chw-legend">${legend}</div>`;
@@ -1945,6 +2015,11 @@ class CanvasHomeworkCard extends HTMLElement {
         this._fitCharts();
       }
     };
+    this._onOrientationChange = () => {
+      if (this._overlayStudentId) {
+        requestAnimationFrame(() => requestAnimationFrame(() => this._refreshOverlayChart()));
+      }
+    };
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
     this.shadowRoot.addEventListener("keydown", (event) => this._onKeydown(event));
     this.shadowRoot.addEventListener("pointerdown", (event) => this._onOverlayPointer(event));
@@ -1955,6 +2030,7 @@ class CanvasHomeworkCard extends HTMLElement {
     this.toggleAttribute("data-picker-preview", isPickerPreview(this));
     window.addEventListener("keydown", this._onWindowKey);
     window.addEventListener("resize", this._onResize);
+    window.addEventListener("orientationchange", this._onOrientationChange);
     // The card may have been configured before it was placed in the dashboard.
     this._applyViewportHeight();
     this._scheduleViewportFit();
@@ -1963,6 +2039,8 @@ class CanvasHomeworkCard extends HTMLElement {
   disconnectedCallback() {
     window.removeEventListener("keydown", this._onWindowKey);
     window.removeEventListener("resize", this._onResize);
+    window.removeEventListener("orientationchange", this._onOrientationChange);
+    this._unlockBodyScroll();
     if (this._viewportFitTimer) {
       window.clearTimeout(this._viewportFitTimer);
       this._viewportFitTimer = null;
@@ -2027,6 +2105,22 @@ class CanvasHomeworkCard extends HTMLElement {
     return model.students.find((student) => String(student.id) === String(this._overlayStudentId)) || null;
   }
 
+  _lockBodyScroll() {
+    if (this._bodyScrollLocked) return;
+    this._bodyScrollLocked = true;
+    this._prevBodyOverflow = document.body?.style?.overflow ?? "";
+    this._prevHtmlOverflow = document.documentElement?.style?.overflow ?? "";
+    if (document.body?.style) document.body.style.overflow = "hidden";
+    if (document.documentElement?.style) document.documentElement.style.overflow = "hidden";
+  }
+
+  _unlockBodyScroll() {
+    if (!this._bodyScrollLocked) return;
+    this._bodyScrollLocked = false;
+    if (document.body?.style) document.body.style.overflow = this._prevBodyOverflow || "";
+    if (document.documentElement?.style) document.documentElement.style.overflow = this._prevHtmlOverflow || "";
+  }
+
   openOverlay(studentId, dayKey = null) {
     this._clearCloseTimer();
     this._overlayStudentId = studentId == null ? null : String(studentId);
@@ -2034,6 +2128,8 @@ class CanvasHomeworkCard extends HTMLElement {
     this._overlayExpandedId = null;
     this._overlayShown = false;
     this._overlayAnimateIn = true;
+    this._overlayChartSizeHint = undefined;
+    if (this._overlayStudentId) this._lockBodyScroll();
     this._signature = "";
     this._render();
     this._bumpIdle();
@@ -2050,6 +2146,11 @@ class CanvasHomeworkCard extends HTMLElement {
     this._overlayExpandedId = null;
     this._signature = "";
     this._render();
+    const dayPanel = this.shadowRoot.querySelector(".chw-dialog-day");
+    if (dayPanel) {
+      if (typeof dayPanel.scrollTo === "function") dayPanel.scrollTo({ top: 0, behavior: "smooth" });
+      else dayPanel.scrollTop = 0;
+    }
     this._bumpIdle();
   }
 
@@ -2075,6 +2176,7 @@ class CanvasHomeworkCard extends HTMLElement {
     this._overlayAnimateIn = false;
     this._overlayChartSizeHint = undefined;
     this._closeTimer = null;
+    this._unlockBodyScroll();
     this._signature = "";
     this._render();
   }
@@ -2906,35 +3008,40 @@ class CanvasHomeworkCard extends HTMLElement {
     const styles = getComputedStyle(panel);
     const padX = parseFloat(styles.paddingLeft) + parseFloat(styles.paddingRight);
     const padY = parseFloat(styles.paddingTop) + parseFloat(styles.paddingBottom);
-    const narrow = window.matchMedia?.("(max-width: 820px)")?.matches;
     const availableW = Math.floor(panel.clientWidth - padX);
-    const width = Math.max(narrow ? 680 : 320, availableW);
-    const legendH = legend ? legend.offsetHeight + 10 : 0;
-    const height = Math.max(280, Math.floor(panel.clientHeight - padY - legendH));
+    const width = Math.max(240, availableW);
+    const legendGap = legend ? parseFloat(getComputedStyle(legend).marginTop) || 0 : 0;
+    const legendH = legend ? legend.offsetHeight + legendGap : 0;
+    const height = Math.max(180, Math.floor(panel.clientHeight - padY - legendH));
     return { width, height };
   }
 
-  _refreshOverlayChart() {
-    if (!this._overlayStudentId || !this._hass || !this._config) return;
+  _refreshOverlayChart(attempt = 0) {
+    if (this._refreshingOverlay || !this._overlayStudentId || !this._hass || !this._config) return;
     const panel = this.shadowRoot.querySelector(".chw-dialog-chart");
     if (!panel) return;
     if (panel.clientHeight < 120 || panel.clientWidth < 120) {
-      requestAnimationFrame(() => this._refreshOverlayChart());
+      if (attempt < 10) requestAnimationFrame(() => this._refreshOverlayChart(attempt + 1));
       return;
     }
-    const size = this._overlayChartSize();
-    const previous = this._overlayChartSizeHint;
-    this._overlayChartSizeHint = size;
-    if (previous && Math.abs(previous.width - size.width) < 2 && Math.abs(previous.height - size.height) < 2) {
-      const svg = panel.querySelector(".chw-overlay-chart");
-      if (svg && Number(svg.getAttribute("height")) === size.height) return;
+    this._refreshingOverlay = true;
+    try {
+      const size = this._overlayChartSize();
+      const previous = this._overlayChartSizeHint;
+      this._overlayChartSizeHint = size;
+      if (previous && Math.abs(previous.width - size.width) < 2 && Math.abs(previous.height - size.height) < 2) {
+        const svg = panel.querySelector(".chw-overlay-chart");
+        if (svg && Number(svg.getAttribute("width")) === size.width && Number(svg.getAttribute("height")) === size.height) return;
+      }
+      const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
+      const student = this._overlayStudent(model);
+      if (!student) return;
+      const activeDay = this.shadowRoot.activeElement?.getAttribute?.("data-day-key");
+      panel.innerHTML = renderOverlayChart(student, this._overlayDayKey, size);
+      if (activeDay) panel.querySelector(`[data-day-key="${CSS.escape(activeDay)}"]`)?.focus({ preventScroll: true });
+    } finally {
+      this._refreshingOverlay = false;
     }
-    const model = normalizeModel(this._hass, this._config, this._now(), this._weekOffset);
-    const student = this._overlayStudent(model);
-    if (!student) return;
-    const activeDay = this.shadowRoot.activeElement?.getAttribute?.("data-day-key");
-    panel.innerHTML = renderOverlayChart(student, this._overlayDayKey, size);
-    if (activeDay) panel.querySelector(`[data-day-key="${CSS.escape(activeDay)}"]`)?.focus({ preventScroll: true });
   }
 }
 
@@ -3088,6 +3195,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.6";
+import "./canvas-grades-parent-card.js?v=1.1.7";
 
 export { CARD_VERSION };
