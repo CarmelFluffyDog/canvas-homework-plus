@@ -710,6 +710,94 @@ async function main() {
       }
     }
 
+    // 1.1.5: portrait card fits below the HA toolbar and leaves room for a one-row
+    // home button; a card below never overlaps the portrait, landscape or parent card.
+    {
+      const tags = { portrait: "canvas-homework-portrait", landscape: "canvas-homework-landscape", parent: "canvas-grades-parent" };
+      const measureStack = `(() => {
+        const c = document.querySelector("canvas-homework-portrait, canvas-homework-landscape, canvas-grades-parent");
+        const below = document.getElementById("below");
+        const host = c.getBoundingClientRect();
+        const wrapper = (c.parentElement.classList.contains("cell") ? c.parentElement : c).getBoundingClientRect();
+        const ha = c.shadowRoot.querySelector("ha-card");
+        return {
+          tag: c.localName,
+          top: host.top,
+          hostBottom: host.bottom,
+          wrapperBottom: wrapper.bottom,
+          haBottom: ha ? ha.getBoundingClientRect().bottom : host.bottom,
+          belowTop: below.getBoundingClientRect().top,
+          belowBottom: below.getBoundingClientRect().bottom,
+          belowHeight: below.getBoundingClientRect().height,
+          scrollH: document.documentElement.scrollHeight,
+          vh: window.innerHeight,
+          rows: typeof c.getGridOptions === "function" ? c.getGridOptions().rows : null,
+          style: c.getAttribute("style"),
+        };
+      })()`;
+      for (const [width, height] of [[1080, 1920], [800, 1280]]) {
+        for (const mode of ["sections", "masonry", "col", "panel"]) {
+          await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/stack-r15.html?card=portrait&mode=${mode}&students=3&toolbar=1&below=button`, width, height);
+          await sleep(700);
+          const m = await evaluate(cdp, measureStack);
+          const label = `portrait ${mode} ${width}x${height} with toolbar`;
+          if (m.belowTop + 1 < m.hostBottom || m.belowTop + 1 < m.wrapperBottom || m.belowTop + 3 < m.haBottom) {
+            throw new Error(`${label}: the button/next card overlaps the portrait card (${JSON.stringify(m)})`);
+          }
+          if (Math.abs(m.belowHeight - 56) > 1) throw new Error(`${label}: button row is not 56px`);
+          if (m.belowBottom > m.vh + 1) throw new Error(`${label}: button bottom ${m.belowBottom} is below the viewport ${m.vh}`);
+          if (m.scrollH > m.vh + 1) throw new Error(`${label}: page scrolls (${m.scrollH} > ${m.vh})`);
+          if (m.hostBottom > m.vh + 1) throw new Error(`${label}: portrait card runs past the viewport`);
+          if (mode === "sections" && m.rows !== "auto") throw new Error("sections: portrait rows should be auto");
+          console.log(`checked ${label}: card top ${Math.round(m.top)}, height ${Math.round(m.hostBottom - m.top)}, bottom ${Math.round(m.hostBottom)}, button ${Math.round(m.belowTop)}-${Math.round(m.belowBottom)}, page ${m.scrollH}/${m.vh}`);
+          if (mode === "sections") {
+            const image = await cdp.send("Page.captureScreenshot", { format: "png", fromSurface: true });
+            await writeFile(path.join(ARTIFACTS, `after_portrait_with_home_button_${width}x${height}.png`), Buffer.from(image.data, "base64"));
+          }
+        }
+      }
+      // bottom_space option: 0 fills to the bottom edge (minus dashboard padding), 120 leaves more room.
+      for (const [bottom, expect] of [[0, null], [120, null]]) {
+        await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/stack-r15.html?card=portrait&mode=sections&students=3&toolbar=1&below=button&bottom=${bottom}`, 1080, 1920);
+        await sleep(700);
+        const m = await evaluate(cdp, measureStack);
+        const h = m.hostBottom - m.top;
+        if (bottom === 0 && !(h > 1830 && h < 1860)) throw new Error(`bottom_space 0: unexpected height ${h}`);
+        if (bottom === 120 && !(h > 1710 && h < 1740)) throw new Error(`bottom_space 120: unexpected height ${h}`);
+        if (m.belowTop + 1 < m.hostBottom) throw new Error(`bottom_space ${bottom}: overlap`);
+        console.log(`checked bottom_space=${bottom}: portrait height ${Math.round(h)}`);
+      }
+      // Resize: height follows the viewport and settles (no loop).
+      {
+        await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/stack-r15.html?card=portrait&mode=sections&students=3&toolbar=1&below=button`, 1080, 1920);
+        await sleep(700);
+        await cdp.send("Emulation.setDeviceMetricsOverride", { width: 800, height: 1280, deviceScaleFactor: 1, mobile: false });
+        await sleep(900);
+        const m = await evaluate(cdp, measureStack);
+        if (m.scrollH > m.vh + 1 || m.belowBottom > m.vh + 1) throw new Error(`resize to 800x1280: does not fit ${JSON.stringify(m)}`);
+        console.log(`checked resize 1080x1920 -> 800x1280: portrait height ${Math.round(m.hostBottom - m.top)}, button bottom ${Math.round(m.belowBottom)}, page ${m.scrollH}/${m.vh}`);
+      }
+      for (const card of ["portrait", "landscape", "landscape_fit", "parent"]) {
+        for (const mode of ["sections", "masonry", "col", "panel"]) {
+          for (const [width, height] of [[1080, 1920], [800, 1280], [1920, 1080]]) {
+            const which = card === "landscape_fit" ? "landscape" : card;
+            const fit = card === "landscape_fit" ? "&fit=1" : "";
+            await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/stack-r15.html?card=${which}&mode=${mode}&students=3&toolbar=1${fit}`, width, height);
+            await sleep(600);
+            const m = await evaluate(cdp, measureStack);
+            if (m.tag !== tags[which]) throw new Error(`wrong card rendered: ${m.tag}`);
+            if (m.belowTop + 1 < m.hostBottom || m.belowTop + 1 < m.wrapperBottom || m.belowTop + 3 < m.haBottom) {
+              throw new Error(`${card} ${mode} ${width}x${height}: next card overlaps (${JSON.stringify(m)})`);
+            }
+            if (mode === "sections" && m.rows !== "auto") {
+              throw new Error(`${card} sections: rows should be auto, got ${m.rows}`);
+            }
+            console.log(`checked stack ${card} ${mode} ${width}x${height}: card bottom ${Math.round(m.hostBottom)}, next top ${Math.round(m.belowTop)}, rows ${m.rows}`);
+          }
+        }
+      }
+    }
+
     for (const shot of CONFIG_SHOTS) {
       await open(cdp, `http://127.0.0.1:${PAGE_PORT}/preview/config-flow.html?step=${shot.step}`, 720, 980);
       const step = await evaluate(cdp, "window.__PREVIEW_STEP");

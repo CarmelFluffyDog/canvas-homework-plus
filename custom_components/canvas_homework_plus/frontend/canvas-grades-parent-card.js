@@ -9,7 +9,7 @@
  * No external libraries or CDN imports. Inline SVG + bundled Lexend font.
  */
 
-const PARENT_CARD_VERSION = "1.1.4";
+const PARENT_CARD_VERSION = "1.1.5";
 
 const FONT_URL = (() => {
   try {
@@ -1207,6 +1207,12 @@ class CanvasGradesParentCard extends HTMLElement {
 
   getCardSize() {
     return 8;
+  }
+
+  getGridOptions() {
+    // "auto" lets a Sections view size the cell to the card's real height, so a
+    // card placed below always starts underneath this one.
+    return { columns: "full", rows: "auto", min_columns: 6 };
   }
 
   selectStudent(studentId) {

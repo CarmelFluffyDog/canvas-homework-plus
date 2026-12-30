@@ -174,6 +174,7 @@ course_sort_order: due_date
 | `student_select` | portrait on, landscape off | When on, tapping a chart or student chip shows only that student's list. |
 | `default_student` | first student | Student id or name selected when nothing is stored for this session. |
 | `fit_viewport` | portrait on, landscape off | Keep the card within the viewport and scroll the assignment list internally. |
+| `bottom_space` | `64` | Space, in pixels, left free below a card that fills the screen, measured from the bottom of the screen. `64` is one Home Assistant Sections grid row (56 px) plus the gap (8 px), enough for a small button such as a home button placed directly below the card. The card also accounts for the Home Assistant toolbar and the dashboard padding above it, so it no longer runs past the bottom of the screen. Set `0` to fill down to the bottom edge. Also in the visual editor as **Space to leave below the card**. |
 | `overlay_idle_seconds` | `60` | Close the enlarged chart overlay after this many idle seconds. |
 
 **Group list by day.** With `group_by: day`, each student's list is split into one section per due day, in date order within the week you are viewing. Headers read **Today · Tue, Dec 29**, **Tomorrow · Wed, Dec 30**, or **Thu, Dec 31**, and every day header uses the same neutral gray. Thick dividers separate the days. On the current week, overdue or missing work appears first under **Past due** or **Missing**, following the integration's overdue setting. Items without a due date, if any are shown, go last under **No due date**. Within a day, assignments are sorted by due time, then class. Each row has a stripe and a small class tag in the class color from the chart, plus the assignment name and points. Regular day rows show points instead of the due time, because the day header already says when it is due; missing, overdue, and past-due rows still show their status. Tapping a row still opens its details in place. The enlarged chart's day list shows the same class tags when this option is on.
@@ -225,7 +226,7 @@ These are optional and only set in YAML. They are not shown in the visual editor
 | Option | Default | Description |
 |--------|---------|-------------|
 | `look_ahead_days` | from the integration (30) | Overrides how many days ahead this one card can show. Normally leave it unset so the card follows the integration's "Days ahead to load" option. |
-| `viewport_height` | full screen height | Overrides the height of a card that fits the screen, for example `90vh` or `1200px`. Normally the card fills the screen on its own. |
+| `viewport_height` | automatic | Overrides the height of a card that fits the screen, for example `90vh` or `1200px`. When set, it replaces the automatic height and `bottom_space` is not applied. Normally leave it unset so the card fits the space below the toolbar on its own. |
 
 </details>
 

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>stack</title>
+<style>
+  body { margin: 0; background: #eef; font-family: sans-serif; }
+  /* Fake Home Assistant top toolbar (app header), 56px. */
+  .toolbar { height: 56px; background: #03a9f4; color: #fff; display: flex; align-items: center; padding: 0 16px; box-sizing: border-box; font-weight: 600; }
+  .col { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+  .masonry { columns: 1; padding: 8px; }
+  .masonry > * { break-inside: avoid; margin-bottom: 8px; display: block; }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 8px; padding: 8px; grid-auto-rows: min-content; }
+  .sections { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); grid-auto-rows: auto; gap: 8px; padding: 8px; }
+  .sections > * { grid-column: span 12; }
+  /* Mirrors hui-grid-section: a numeric rows value pins the cell height. */
+  .sections > .fit-rows { height: calc(var(--row-size) * 64px - 8px); }
+  .below { background: #ffd; border: 2px solid #c90; padding: 20px; min-height: 120px; box-sizing: border-box; }
+  /* A one-row home button: one Sections grid row (56px). */
+  .below.button { height: 56px; min-height: 0; padding: 0; display: flex; align-items: center; justify-content: center; font-weight: 700; }
+  .panel { padding: 0; }
+  .panel > * { display: block; }
+</style></head>
+<body>
+<div id="toolbar" class="toolbar" hidden>Home Assistant</div>
+<div id="root"></div>
+<script type="module">
+import { buildHass } from "/preview/sample-data.js";
+import "/custom_components/canvas_homework_plus/frontend/canvas-homework-cards.js";
+const p = new URLSearchParams(location.search);
+const mode = p.get("mode") || "col";
+const students = Number(p.get("students") || 3);
+const which = p.get("card") || "portrait";
+const tags = { portrait: "canvas-homework-portrait", landscape: "canvas-homework-landscape", parent: "canvas-grades-parent" };
+if (p.get("toolbar") === "1") document.getElementById("toolbar").hidden = false;
+const root = document.getElementById("root");
+root.className = mode;
+const hass = buildHass({ studentCount: students, overdueMode: "missing", daysAhead: 30, shared: true });
+const card = document.createElement(tags[which]);
+const cfg = { type: "custom:" + tags[which], title: which === "parent" ? "Canvas Grades (Parent)" : "Homework this week" };
+if (p.get("fit") === "0") cfg.fit_viewport = false;
+if (p.get("fit") === "1") cfg.fit_viewport = true;
+if (p.has("bottom")) cfg.bottom_space = Number(p.get("bottom"));
+if (p.has("vh")) cfg.viewport_height = p.get("vh");
+card.setConfig(cfg);
+card.hass = hass;
+function place(el) {
+  if (mode === "sections") {
+    const cell = document.createElement("div");
+    cell.className = "cell";
+    const rows = typeof el.getGridOptions === "function" ? el.getGridOptions().rows : "auto";
+    if (typeof rows === "number") {
+      cell.classList.add("fit-rows");
+      cell.style.setProperty("--row-size", rows);
+    }
+    cell.appendChild(el);
+    root.appendChild(cell);
+  } else {
+    root.appendChild(el);
+  }
+}
+place(card);
+const below = document.createElement("div");
+below.className = "below" + (p.get("below") === "button" ? " button" : "");
+below.id = "below";
+below.textContent = p.get("below") === "button" ? "⌂ Home" : "Card below the " + which + " card";
+place(below);
+window.__PREVIEW_READY = true;
+</script>
+</body></html>

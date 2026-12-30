@@ -8,7 +8,7 @@
  * No CDN imports. Charts are inline SVG so the cards work offline in HA.
  */
 
-const CARD_VERSION = "1.1.4";
+const CARD_VERSION = "1.1.5";
 
 /** True when Home Assistant renders this card as a preview in the card picker or editor. */
 function isPickerPreview(el) {
@@ -1909,6 +1909,7 @@ class CanvasHomeworkCard extends HTMLElement {
     this._onWindowKey = (event) => this._onOverlayKey(event);
     this._onResize = () => {
       if (this._overlayStudentId) this._refreshOverlayChart();
+      this._scheduleViewportFit();
       this._fitCharts();
     };
     this.shadowRoot.addEventListener("click", (event) => this._onClick(event));
@@ -1921,11 +1922,18 @@ class CanvasHomeworkCard extends HTMLElement {
     this.toggleAttribute("data-picker-preview", isPickerPreview(this));
     window.addEventListener("keydown", this._onWindowKey);
     window.addEventListener("resize", this._onResize);
+    // The card may have been configured before it was placed in the dashboard.
+    this._applyViewportHeight();
+    this._scheduleViewportFit();
   }
 
   disconnectedCallback() {
     window.removeEventListener("keydown", this._onWindowKey);
     window.removeEventListener("resize", this._onResize);
+    if (this._viewportFitTimer) {
+      window.clearTimeout(this._viewportFitTimer);
+      this._viewportFitTimer = null;
+    }
     this._clearWeekIdle();
     this._clearIdle();
     this._clearCloseTimer();
@@ -2254,6 +2262,135 @@ class CanvasHomeworkCard extends HTMLElement {
     return this._layout === "portrait";
   }
 
+  /**
+   * Pixels kept free under a card that fills the screen, so a small button
+   * (one Sections row of 56px plus the 8px gap) placed below it stays on screen.
+   */
+  _bottomSpace() {
+    const raw = this._config?.bottom_space;
+    if (raw === undefined || raw === null || raw === "") return 64;
+    const value = typeof raw === "string" ? Number(raw.replace(/px$/i, "").trim()) : Number(raw);
+    if (!Number.isFinite(value) || value < 0) return 64;
+    return value;
+  }
+
+  _hasViewportHeightOverride() {
+    const value = this._config?.viewport_height;
+    return (typeof value === "number" && Number.isFinite(value)) || (typeof value === "string" && !!value.trim());
+  }
+
+  /**
+   * Distance from the top of the page (or the dashboard's scroll area) to the
+   * card, independent of the current scroll position. Includes the Home
+   * Assistant toolbar and any padding above the card.
+   */
+  _documentTop() {
+    let top = this.getBoundingClientRect().top;
+    let node = this;
+    for (let guard = 0; node && guard < 200; guard += 1) {
+      const root = node.getRootNode();
+      const parent = node.parentNode;
+      if (parent && parent !== root) {
+        if (parent instanceof Element && parent !== document.documentElement && parent !== document.body) {
+          top += parent.scrollTop || 0;
+        }
+        node = parent;
+      } else if (root instanceof ShadowRoot) {
+        node = root.host;
+      } else {
+        break;
+      }
+    }
+    top += window.scrollY || document.documentElement.scrollTop || 0;
+    return top;
+  }
+
+  /**
+   * Space the dashboard keeps under the card itself: bottom padding and borders
+   * of the wrappers around it (for example the Sections view padding), plus the
+   * card's own bottom margin. Without this the page would scroll by that much.
+   */
+  _trailingSpace() {
+    let extra = 0;
+    const add = (value) => {
+      const n = parseFloat(value);
+      if (Number.isFinite(n) && n > 0) extra += n;
+    };
+    add(getComputedStyle(this).marginBottom);
+    let node = this;
+    for (let guard = 0; node && guard < 200; guard += 1) {
+      const root = node.getRootNode();
+      const parent = node.parentNode;
+      let next = null;
+      if (parent && parent !== root) next = parent;
+      else if (root instanceof ShadowRoot) next = root.host;
+      if (!next || next === document.body || next === document.documentElement) break;
+      if (next instanceof Element) {
+        const style = getComputedStyle(next);
+        add(style.paddingBottom);
+        add(style.borderBottomWidth);
+        add(style.marginBottom);
+      }
+      node = next;
+    }
+    return Math.min(extra, 200);
+  }
+
+  /**
+   * Height for a card that fills the screen: from the card's own top down to
+   * the bottom of the viewport, minus the bottom reserve and the dashboard's
+   * space under the card. 100dvh alone ignored the toolbar and the card's
+   * offset, so the card ran past the bottom edge.
+   */
+  _fittedViewportHeight() {
+    const viewport = window.innerHeight || document.documentElement.clientHeight || 0;
+    if (!(viewport > 0) || !this.isConnected) return null;
+    const top = Math.max(0, this._documentTop());
+    const available = viewport - top - this._bottomSpace() - this._trailingSpace();
+    const minimum = Math.min(360, viewport);
+    return Math.round(Math.max(minimum, Math.min(available, viewport)));
+  }
+
+  _scheduleViewportFit() {
+    if (this._viewportFitTimer) window.clearTimeout(this._viewportFitTimer);
+    this._viewportFitTimer = window.setTimeout(() => {
+      this._viewportFitTimer = null;
+      if (!this.isConnected) return;
+      if (this._applyViewportHeight()) this._fitCharts();
+    }, 120);
+  }
+
+  /**
+   * Set the host height for fill-the-screen mode. Writes styles only (never
+   * re-renders) and only when the value changed, so it cannot loop.
+   * Returns true when the height changed.
+   */
+  _applyViewportHeight() {
+    if (!this._config || !this.shadowRoot) return false;
+    let height = "";
+    if (this._fitViewport() && !this.hasAttribute("data-picker-preview")) {
+      if (this._hasViewportHeightOverride()) {
+        height = this._viewportHeight();
+      } else {
+        const px = this._fittedViewportHeight();
+        height = px == null ? `calc(100dvh - ${this._bottomSpace()}px)` : `${px}px`;
+      }
+    }
+    const current = this.style.getPropertyValue("--chw-host-height");
+    if (height) {
+      if (current === height && this.style.height === height && this.style.maxHeight === height) return false;
+      this.style.setProperty("--chw-host-height", height);
+      this.style.height = height;
+      this.style.maxHeight = height;
+      return current !== height;
+    }
+    if (!current && !this.style.height && !this.style.maxHeight) return false;
+    this.style.removeProperty("--chw-host-height");
+    this.style.height = "";
+    this.style.maxHeight = "";
+    return !!current;
+  }
+
   _viewportHeight() {
     const value = this._config?.viewport_height;
     if (typeof value === "number" && Number.isFinite(value)) return `${value}px`;
@@ -2498,6 +2635,7 @@ class CanvasHomeworkCard extends HTMLElement {
       selected: selectedStudent?.id || null,
       selectionEnabled,
       fitViewport,
+      bottomSpace: fitViewport ? this._bottomSpace() : null,
       overlay: this._overlayStudentId,
       overlayDay: this._overlayDayKey,
       overlayExpanded: this._overlayExpandedId,
@@ -2586,16 +2724,7 @@ class CanvasHomeworkCard extends HTMLElement {
     const pageScroll = this._captureScroll();
     this._signature = signature;
 
-    if (fitViewport) {
-      const height = this._viewportHeight();
-      this.style.setProperty("--chw-host-height", height);
-      this.style.height = height;
-      this.style.maxHeight = height;
-    } else {
-      this.style.removeProperty("--chw-host-height");
-      this.style.height = "";
-      this.style.maxHeight = "";
-    }
+    this._applyViewportHeight();
 
     const title = this._config.title;
     const dateLabel = model.today.toLocaleDateString(undefined, {
@@ -2662,6 +2791,8 @@ class CanvasHomeworkCard extends HTMLElement {
     this._restoreScroll(pageScroll);
     requestAnimationFrame(() => this._restoreScroll(pageScroll));
     this._fitCharts();
+    // Placement can settle after the first render (toolbar, fonts, neighbouring cards).
+    if (fitViewport) this._scheduleViewportFit();
     if (!this._fitRetryQueued) {
       this._fitRetryQueued = true;
       const retry = () => {
@@ -2824,6 +2955,10 @@ class CanvasHomeworkCardEditor extends HTMLElement {
           <input data-key="overdue_cutoff_days" type="number" min="0" max="30" value="${escapeHtml(config.overdue_cutoff_days ?? 5)}">
           <span class="hint">Only used when the integration shows every past-due item as overdue.</span>
         </label>
+        <label>Space to leave below the card (pixels)
+          <input data-key="bottom_space" type="number" min="0" max="600" step="1" value="${escapeHtml(config.bottom_space ?? 64)}">
+          <span class="hint">Only for a card that fills the screen (the portrait card by default). 64 leaves room for one small button row, such as a home button. Use 0 to fill down to the bottom edge.</span>
+        </label>
         <label>Close the enlarged chart after … seconds without a tap
           <input data-key="overlay_idle_seconds" type="number" min="5" max="600" value="${escapeHtml(config.overlay_idle_seconds ?? 60)}">
         </label>
@@ -2837,9 +2972,10 @@ class CanvasHomeworkCardEditor extends HTMLElement {
   _changed(input) {
     const key = input.getAttribute("data-key");
     let value = input.value;
-    if (key === "overdue_cutoff_days" || key === "overlay_idle_seconds") {
+    if (key === "overdue_cutoff_days" || key === "overlay_idle_seconds" || key === "bottom_space") {
       value = Number(value);
       if (!Number.isFinite(value)) return;
+      if (key === "bottom_space" && value < 0) value = 0;
     }
     if (key === "student_select") {
       value = value === "" ? undefined : value === "true";
@@ -2888,6 +3024,6 @@ registerCard("canvas-homework-portrait", CanvasHomeworkPortraitCard, {
 
 window.__CANVAS_HOMEWORK_CARDS_VERSION = CARD_VERSION;
 
-import "./canvas-grades-parent-card.js?v=1.1.4";
+import "./canvas-grades-parent-card.js?v=1.1.5";
 
 export { CARD_VERSION };
