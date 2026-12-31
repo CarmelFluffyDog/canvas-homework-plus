@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/brand/icon-1024.png" alt="Canvas Homework Plus icon" width="128"></p>
+
 # Canvas Homework Plus for Home Assistant
 
 **Your family's homework, at a glance — on your Home Assistant dashboard.**
