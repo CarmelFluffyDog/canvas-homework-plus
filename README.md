@@ -22,7 +22,9 @@ Canvas Homework Plus brings your kids' [Canvas](https://www.instructure.com/canv
 - 🗓️ **Look ahead week by week.** Arrow through the coming weeks to plan around breaks, projects, and tests.
 - 🎯 **A grades view just for parents.** A radar chart, class grades with 3-week trends, recently graded work, missing work, and big assignments coming up.
 - 🔒 **Private by design.** It runs in your Home Assistant and talks directly to your school's Canvas. No extra cloud service in between.
-- 💙 **Free, private (local only), and open source.** I really hope this helps your student excel! If so, I'd kindly ask you to consider [chipping in on Ko-fi](#support-this-project) so that this project stays well-maintained and new features get delivered.  Even a small amount helps!
+- 💙 **Free, private (local only), and open source.** I really hope this helps your student excel! If so, I'd kindly ask you to consider [chipping in on Ko-fi](https://ko-fi.com/carmelfluffydog) so that this project stays well-maintained and new features get delivered.  Even a small amount helps!
+
+[![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/carmelfluffydog)
 
 ## Gallery
 
