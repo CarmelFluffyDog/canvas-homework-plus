@@ -2,7 +2,7 @@
 
 **Your family's homework, at a glance — on your Home Assistant dashboard.**
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Custom-41BDF5.svg)](https://github.com/hacs/integration)
+[![HACS Default](https://img.shields.io/badge/HACS-Default-41BDF5.svg)](https://github.com/hacs/integration)
 [![License: AGPL-3.0](https://img.shields.io/badge/License-AGPL--3.0-blue.svg)](LICENSE)
 [![Latest release](https://img.shields.io/github/v/release/CarmelFluffyDog/canvas-homework-plus)](https://github.com/CarmelFluffyDog/canvas-homework-plus/releases/latest)
 [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/carmelfluffydog)
@@ -78,14 +78,13 @@ Put the parent card on its own dashboard that only parents can see. See [Keeping
 [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration)
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration)
 
-Click a button above to open **Canvas Homework Plus** in the Marketplace (or HACS on older Home Assistant versions). If it isn't listed yet, Home Assistant offers to add it from the link as a custom repository.
+Click a button above to open **Canvas Homework Plus** in the Marketplace (or HACS on older Home Assistant versions), then install it and restart Home Assistant.
 
-Or add it by hand as a custom repository:
+Or find it by hand:
 
-1. In HACS, open the three-dot menu → **Custom repositories**.
-2. Add `https://github.com/CarmelFluffyDog/canvas-homework-plus` and set the type to **Integration**.
-3. Find **Canvas Homework Plus** in HACS and click **Install**.
-4. Restart Home Assistant.
+1. Open the Marketplace (or HACS) in Home Assistant.
+2. Search for **Canvas Homework Plus** and click **Install**.
+3. Restart Home Assistant.
 
 HACS installs `custom_components/canvas_homework_plus` from this repository.
 <!-- ha-marketplace:exclude-end -->
