@@ -429,7 +429,7 @@ Donations help new features get delivered faster. See what people are asking for
 
 ## Credits and inspiration
 
-This integration was written against the public [Canvas REST API](https://canvas.instructure.com/doc/api/). It was inspired by earlier community Canvas dashboards, including [schwartzpub/canvas_hassio](https://github.com/schwartzpub/canvas_hassio), [thomergil/canvas_hassio](https://github.com/thomergil/canvas_hassio), and [Hoodwinks/canvas_homework](https://github.com/Hoodwinks/canvas_homework). Those projects did not ship a license, so this repository does not include their code.
+This integration was written against the public [Canvas REST API](https://canvas.instructure.com/doc/api/). It was inspired by earlier community Canvas dashboards that are no longer maintained, including [schwartzpub/canvas_hassio](https://github.com/schwartzpub/canvas_hassio) and [thomergil/canvas_hassio](https://github.com/thomergil/canvas_hassio). Those projects did not ship a license, so this repository does not include their code.
 
 The bundled Lexend typeface is used under the SIL Open Font License 1.1.
 
