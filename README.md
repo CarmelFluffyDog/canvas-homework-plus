@@ -75,10 +75,12 @@ Put the parent card on its own dashboard that only parents can see. See [Keeping
 <!-- ha-marketplace:exclude-start -->
 ## Quick install
 
-[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration)
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration)
+| Your Home Assistant has… | Install button |
+|---|---|
+| **Marketplace** in the sidebar (newer versions) | [![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration) |
+| **HACS** in the sidebar | [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=CarmelFluffyDog&repository=canvas-homework-plus&category=integration) |
 
-Click a button above to open **Canvas Homework Plus** in the Marketplace (or HACS on older Home Assistant versions), then install it and restart Home Assistant.
+Pick the button that matches what you see in your Home Assistant sidebar. It opens **Canvas Homework Plus** there; then install it and restart Home Assistant.
 
 Or find it by hand:
 
