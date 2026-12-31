@@ -1,0 +1,51 @@
+name: 🐞 Bug report
+description: Something isn't working right.
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Feature ideas go in [Discussions → Ideas](https://github.com/CarmelFluffyDog/canvas-homework-plus/discussions/categories/ideas) so everyone can vote on them.
+        Please don't paste access tokens, student names, or your school's address.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you expect, and what did you see instead? Screenshots help (blur kids' names).
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Canvas Homework Plus version
+      placeholder: e.g. 1.1.8
+    validations:
+      required: true
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant version
+      placeholder: e.g. 2026.12.3
+  - type: dropdown
+    id: card
+    attributes:
+      label: Which card or part?
+      multiple: true
+      options:
+        - Landscape card
+        - Portrait card
+        - Parent grades card
+        - Setup / options
+        - Sensors / events / automations
+        - Other
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      placeholder: e.g. iPhone HA app, Raspberry Pi kiosk with Chromium
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or diagnostics (optional)
+      description: Diagnostics downloads are redacted, but please double-check before posting.
+      render: text

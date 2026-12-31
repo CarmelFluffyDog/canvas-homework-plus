@@ -22,7 +22,7 @@ Canvas Homework Plus brings your kids' [Canvas](https://www.instructure.com/canv
 - 🗓️ **Look ahead week by week.** Arrow through the coming weeks to plan around breaks, projects, and tests.
 - 🎯 **A grades view just for parents.** A radar chart, class grades with 3-week trends, recently graded work, missing work, and big assignments coming up.
 - 🔒 **Private by design.** It runs in your Home Assistant and talks directly to your school's Canvas. No extra cloud service in between.
-- 💙 **Free and open source.** If it helps your family, you can [chip in on Ko-fi](#support-this-project).
+- 💙 **Free and open source.** If it helps your family, you can [chip in on Ko-fi](#support-this-project) or [suggest a feature](#ideas-and-roadmap).
 
 ## Gallery
 
@@ -413,9 +413,15 @@ Then open:
 
 </details>
 
+## Ideas and roadmap
+
+Have an idea for Canvas Homework Plus? Share it in **[Ideas](https://github.com/CarmelFluffyDog/canvas-homework-plus/discussions/categories/ideas)**, and upvote the ones you'd like to see. The [most-voted ideas](https://github.com/CarmelFluffyDog/canvas-homework-plus/discussions/categories/ideas?discussions_q=category%3AIdeas+sort%3Atop) help decide what gets built next. Found a bug? [Open an issue](https://github.com/CarmelFluffyDog/canvas-homework-plus/issues/new/choose).
+
 ## Support this project
 
 You can help make this the best Canvas integration for Home Assistant. I'm a busy dad with 3 kiddos and a fluffy dog, so there's little room in the budget for the AI subscription that would multiply my efforts. If this integration helps your family, please consider a donation, even a small one. It would be a great encouragement!
+
+Donations help new features get delivered faster. See what people are asking for in [Ideas](https://github.com/CarmelFluffyDog/canvas-homework-plus/discussions/categories/ideas).
 
 [![Support me on Ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/carmelfluffydog)
 
