@@ -267,6 +267,8 @@ Put `custom:canvas-grades-parent` on a dedicated Home Assistant dashboard rather
 2. Under the dashboard settings, turn on **Admin only** (or turn off **Show in sidebar** and edit each view's **Visibility** tab so only parent user accounts can see it).
 3. Keep the kids' tablet/kiosk signed in with a non-admin kiosk user so it only shows the homework cards.
 
+> **Heads-up:** this hides the grades *card*, not the grades *data*. Home Assistant has no per-user permissions for entities, so any signed-in user, including a non-admin kiosk user, can still read the grade sensors (scores and teacher comments), for example in the entity list, history, or through the API. If that matters for your family, only add grade tracking for students whose grades everyone in your Home Assistant may see, or skip the parent features.
+
 </details>
 
 <details>
