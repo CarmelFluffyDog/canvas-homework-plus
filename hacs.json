@@ -1,5 +1,7 @@
 {
   "name": "Canvas Homework Plus",
   "render_readme": true,
-  "homeassistant": "2024.1.0"
+  "homeassistant": "2024.1.0",
+  "zip_release": true,
+  "filename": "canvas_homework_plus.zip"
 }

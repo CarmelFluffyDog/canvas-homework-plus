@@ -1,0 +1,60 @@
+name: Release zip
+
+# Builds the integration zip and attaches it to each published GitHub release.
+# HACS / the Home Assistant Marketplace install from this zip when hacs.json has
+# "zip_release": true, and the Marketplace download count is the asset's
+# download count. The zip holds the contents of custom_components/<domain>/ at
+# its root, which is where HACS extracts it (custom_components/<domain>/).
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to (re)build and attach the zip to"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release-zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Pick the release tag
+        id: tag
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "name=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.tag.outputs.name }}
+
+      - name: Check the tag matches manifest.json
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          VERSION=$(python3 -c "import json; print(json.load(open('custom_components/canvas_homework_plus/manifest.json'))['version'])")
+          echo "tag=$TAG manifest=$VERSION"
+          if [ "${TAG#v}" != "$VERSION" ]; then
+            echo "::error::Release tag $TAG does not match manifest.json version $VERSION"
+            exit 1
+          fi
+
+      - name: Build canvas_homework_plus.zip
+        run: |
+          rm -f canvas_homework_plus.zip
+          cd custom_components/canvas_homework_plus
+          zip -r -X ../../canvas_homework_plus.zip . -x '*__pycache__*' -x '*.pyc' -x '*.pyo' -x '*/.DS_Store' -x '.DS_Store'
+          cd ../..
+          unzip -l canvas_homework_plus.zip
+          unzip -Z1 canvas_homework_plus.zip | grep -qx 'manifest.json'
+
+      - name: Upload the zip to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ steps.tag.outputs.name }}" canvas_homework_plus.zip --clobber --repo "$GITHUB_REPOSITORY"

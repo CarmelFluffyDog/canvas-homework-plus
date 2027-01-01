@@ -10,6 +10,9 @@
 [![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-Support%20this%20project-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/carmelfluffydog)
 [![Home Assistant 2024.1+](https://img.shields.io/badge/Home%20Assistant-2024.1%2B-41BDF5.svg)](https://www.home-assistant.io/)
 
+> [!TIP]
+> Hey there! 👋 You've stumbled on a brand new integration for Home Assistant. I'd love to hear what you think, so share your feedback through [Issues](https://github.com/CarmelFluffyDog/canvas-homework-plus/issues) or the [Feature requests](https://github.com/CarmelFluffyDog/canvas-homework-plus/discussions/categories/ideas) page!
+
 ![Canvas Homework Plus: the homework card for kids and the grades card for parents](docs/images/hero.png)
 
 Canvas Homework Plus brings your kids' [Canvas](https://www.instructure.com/canvas) homework to a wall tablet, kitchen display, or phone in Home Assistant. Kids see what's due today and tomorrow, how heavy each day of the week looks, and what's coming next week. Parents get a separate grades view with a radar chart, trends, and missing work. Everything runs inside your own Home Assistant.

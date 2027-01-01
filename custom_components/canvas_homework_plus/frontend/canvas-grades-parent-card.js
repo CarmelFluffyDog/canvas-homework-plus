@@ -9,7 +9,7 @@
  * No external libraries or CDN imports. Inline SVG + bundled Lexend font.
  */
 
-const PARENT_CARD_VERSION = "1.1.10";
+const PARENT_CARD_VERSION = "1.1.11";
 
 const FONT_URL = (() => {
   try {
